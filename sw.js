@@ -1,9 +1,18 @@
-const CACHE_NAME = 'bistrobo-cache-v2'; 
+const CACHE_NAME = 'bistrobo-cache-v3'; // BUG-59: nuova versione → i telefoni scaricano la lista aggiornata
 const ASSETS_TO_CACHE = [
   './',
   './index.html',
   './cliente.html',
   './preordini.html',
+  './stato-ordine.html',
+  './verifica.html',
+  './404.html',
+  './manifest.json',
+  './img/moneta2.png',
+  './img/moneta1.png',
+  './img/moneta05.png',
+  './img/moneta02.png',
+  './img/moneta01.png',
   './main/style.css',
   './main/script.js',
   './preordini.js',

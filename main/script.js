@@ -13,7 +13,16 @@ const db = firebase.database();
 const auth = firebase.auth();
 
 window.selectedMap = window.selectedMap || {};
-window.tickState = window.tickState || {}; 
+window.tickState = window.tickState || {};
+
+// BUG-78: i piatti di una comanda possono arrivare come oggetto (backup di versioni vecchie, array con buchi in Firebase)
+function piattiArray(piatti) {
+    return Array.isArray(piatti) ? piatti : (piatti && typeof piatti === "object" ? Object.values(piatti) : []);
+}
+// BUG-63: rende innocuo il testo scritto da clienti/utenti prima di inserirlo con innerHTML
+function escapeHtml(testo) {
+    return String(testo ?? "").replace(/[&<>"'`]/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;", "`": "&#96;" }[ch]));
+}
 
 // Variabili globali
 let ruolo = null;
@@ -107,13 +116,19 @@ function checkOnline(silenzioso = false, sogliaMs = 2000) {
                 document.body.style.pointerEvents = "none";
                 document.body.style.userSelect = "none";
 
-                // Polling continuo per ricaricare appena torna online
-                const interval = setInterval(() => {
-                    if (navigator.onLine) {
-                        clearInterval(interval);
-                        location.reload(); // ricarica pagina quando ritorna rete
-                    }
-                }, 1000);
+                // Polling continuo per ricaricare appena torna online (BUG-22: un solo timer, non uno a ogni controllo)
+                if (!window.__timerRiconnessione) {
+                    window.__timerRiconnessione = setInterval(() => {
+                        if (navigator.onLine) {
+                            // SIC-08: se una comanda era in invio si aspetta (max 20 s) che venga salvata prima di ricaricare
+                            window.__onlineDa = window.__onlineDa || Date.now();
+                            if ((window.__invioInCorso || 0) > 0 && Date.now() - window.__onlineDa < 20000) return;
+                            clearInterval(window.__timerRiconnessione);
+                            window.__timerRiconnessione = null;
+                            location.reload(); // ricarica pagina quando ritorna rete
+                        }
+                    }, 1000);
+                }
 
                 return false; // consideriamo offline
             } else {
@@ -230,7 +245,7 @@ document.addEventListener("DOMContentLoaded", () => {
             // Utente loggato → metti listener
             db.ref("impostazioni/snackAbilitato").on("value", snap => {
                 window.settings.snackAbilitato = !!snap.val();
-                caricaComandeCassa(); // ricarica la lista per applicare i cambiamenti
+                if (window.isLoggedInCassa) caricaComandeCassa(); // ricarica la lista per applicare i cambiamenti (BUG-109: solo in Cassa)
             });
         }
     });
@@ -518,7 +533,8 @@ if (toggleChiusuraBtn) {
     // 2. Ascolto Globale
     chiusuraRef.on("value", snap => {
         const data = snap.val() || {};
-        window.repartiChiusi = data.chiusi || {};
+        // BUG-98 (CHI-11): con il sistema spento nessun reparto è chiuso
+        window.repartiChiusi = data.abilitato === true ? (data.chiusi || {}) : {};
         window.permessiChiusura = data.permessi || {};
         const sistemaAttivo = data.abilitato === true;
 
@@ -705,7 +721,7 @@ function initImpostazioniToggle() {
     const toggleStampaBtn = document.getElementById("toggleStampaComande");
     const stampaRef = db.ref("impostazioni/stampaAutomaticaComande");
 
-    initToggle(toggleStampaBtn, stampaRef, {on: "ON", off: "OFF"}, true, val => {
+    initToggle(toggleStampaBtn, stampaRef, {on: "ON", off: "OFF"}, false, val => {
         window.settings.stampaAutomaticaComande = val;
     });
 	// ================= COMANDE PROGRESSIVE =================
@@ -862,14 +878,16 @@ function initImpostazioniToggle() {
                             await db.ref("comande").remove();
                             await db.ref("preordini").remove(); // 🔥 ELIMINA I PREORDINI PENDENTI
                             await db.ref("impostazioni/contatoreComande").set(0); 
-                            await db.ref("impostazioni/fondoCassa").remove(); 
-							await db.ref("system_logs").remove();
-                            
-                            // 2. Cancella l'intero archivio delle giornate (se abilitato)
-                            await db.ref("storico_giornate").remove();
+                            await db.ref("impostazioni/fondoCassa").remove();
+                            // BUG-04: il registro attività NON si cancella più qui (ha il suo pulsante "Svuota log")
+
+                            // 2. Cancella l'intero archivio delle giornate SOLO se il sistema a giornate è attivo (come dice il messaggio)
+                            if (window.settings && window.settings.sistemaGiornateAbilitato) await db.ref("storico_giornate").remove();
 							logAttivita("🚨 Ha eseguito un RESET GLOBALE, eliminando comande, preordini e lo storico delle giornate.");
                             
-                            notify("✅ Database completamente resettato (Comande, Preordini e Archivi)! 💣", "info");
+                            notify(window.settings && window.settings.sistemaGiornateAbilitato
+                                ? "✅ Database completamente resettato (Comande, Preordini e Archivi)! 💣"
+                                : "✅ Comande e Preordini cancellati! (Archivi dei turni e registro attività conservati) 💣", "info");
 
                             // Pulisce l'interfaccia UI admin
                             const listaComandeAdmin = document.getElementById("listaComandeAdmin");
@@ -961,6 +979,7 @@ function initImpostazioniToggle() {
     const snackRef = db.ref("impostazioni/snackAbilitato");
     initToggle(toggleSnackBtn, snackRef, {on: "ON", off: "OFF"}, false, val => {
         window.settings.snackAbilitato = val;
+        if (val === false) setTimeout(migraComandeRepartiSpenti, 500); // BUG-116
         // Come per i reparti Extra: aggiorna subito i menu Ruolo (registrazione e Admin)
         aggiornaSelectRuoliDinamici();
     });
@@ -968,7 +987,8 @@ function initImpostazioniToggle() {
     // Aggiornamenti in tempo reale all'attivazione/disattivazione dello Snack
     snackRef.on("value", snap => {
         window.settings.snackAbilitato = !!snap.val();
-        caricaUtenti(); 
+        // La lista utenti serve solo all'Admin: prima veniva caricata (e ascoltata) su ogni dispositivo, anche dalla pagina di login
+        if (window.isLoggedInAdmin) caricaUtenti();
         if (typeof aggiornaTickSnackPreordini === "function") aggiornaTickSnackPreordini();
         
         // 🔹 Rigenera istantaneamente la grafica del Mansionario per mostrare/nascondere lo Snack
@@ -1236,6 +1256,9 @@ function initImpostazioniToggle() {
                 if (val) cassaContainer.classList.add("cassa-ottimizzata");
                 else cassaContainer.classList.remove("cassa-ottimizzata");
             }
+            // BUG-95 (CAS-01): i bottoni hanno contenuto diverso nei due layout (riquadri per reparto, "Ing: …"):
+            // vanno ricostruiti, non basta cambiare la classe
+            if (window.isLoggedInCassa && typeof caricaMenuCassa === "function") caricaMenuCassa();
         });
     }
 	// ================= VISIBILITÀ TAB INGREDIENTI E MENU =================
@@ -1379,6 +1402,7 @@ function initImpostazioniToggle() {
             initToggle(toggleBtn, ref, {on: "ON", off: "OFF"}, false, val => {
                 window.settings[prof + "Abilitato"] = val;
                 updateDependentVisibility(val);
+                if (val === false) setTimeout(migraComandeRepartiSpenti, 500); // BUG-116
                 aggiornaSelectRuoliDinamici(); 
                 if (typeof aggiornaTickSnackPreordini === "function") aggiornaTickSnackPreordini();
 				if (typeof generaEditorMansionarioAdmin === "function") generaEditorMansionarioAdmin();
@@ -1695,9 +1719,7 @@ function initImpostazioniToggle() {
 	}
 
 	// Ascoltatore per aggiornare la grafica delle copie Cloud disponibili
-	db.ref("cloud_backups").on("value", snap => {
-	    renderCloudBackups(snap.val() || {});
-	});
+	// N7: ora parte solo al login dell'Admin (vedi avviaAscoltoBackupCloud): prima ogni dispositivo scaricava tutti i backup
 	// ================= TEMI DINAMICI STAGIONALI =================
     const toggleTemiStagionaliBtn = document.getElementById("toggleTemiStagionaliBtn");
     const temiStagionaliRef = db.ref("impostazioni/temiStagionaliAttivi");
@@ -1867,6 +1889,17 @@ async function apriModaleArchiviazione() {
         return;
     }
 
+    // BUG-119 (INC-17): comande non ancora completate in qualche reparto → avviso nel popup
+    const statiReparti = ["statoCucina", "statoBere", "statoSnack", "statoExtra1", "statoExtra2", "statoExtra3"];
+    let comandeNonPronte = 0;
+    snapComande.forEach(s => {
+        const c = s.val() || {};
+        if (statiReparti.some(k => c[k] === "da fare" || c[k] === "in elaborazione")) comandeNonPronte++;
+    });
+    const avvisoNonPronte = comandeNonPronte > 0
+        ? `<p style="font-size: 0.95em; color: #c62828; font-weight: bold; margin-bottom: 15px;">⚠️ ${comandeNonPronte === 1 ? "1 comanda non è ancora completata" : comandeNonPronte + " comande non sono ancora completate"} (da fare o in preparazione): archiviando spariranno dai monitor.</p>`
+        : "";
+
     // Generiamo un nome di default (es: "15/08/2026 - 23:30")
     const now = new Date();
     const defaultName = `${now.toLocaleDateString('it-IT')} - ${now.toLocaleTimeString('it-IT', {hour: '2-digit', minute:'2-digit'})}`;
@@ -1883,6 +1916,7 @@ async function apriModaleArchiviazione() {
     modal.innerHTML = `
         <h3 style="margin-bottom: 10px;">📦 Archivia Turno</h3>
         <p style="font-size: 0.9em; color: #555; margin-bottom: 15px;">Le comande verranno rimosse dai monitor attuali e salvate nello storico.</p>
+        ${avvisoNonPronte}
         <label style="display:block; text-align:left; font-weight:bold; margin-bottom:5px;">Nome Turno / Giornata:</label>
         <input type="text" id="nomeTurnoInput" value="Turno ${defaultName}" style="width: 100%; box-sizing: border-box; padding: 10px; margin-bottom: 10px; border-radius: 6px; border: 1px solid #ccc; font-size: 1.1em; outline: none;">
         
@@ -1897,7 +1931,7 @@ async function apriModaleArchiviazione() {
     document.getElementById("annullaArchiviaBtn").onclick = () => overlay.remove();
     
     document.getElementById("confermaArchiviaBtn").onclick = async () => {
-        const nomeTurno = document.getElementById("nomeTurnoInput").value.trim() || defaultName;
+        const nomeTurno = document.getElementById("nomeTurnoInput").value.trim() || ("Turno " + defaultName);
         document.getElementById("confermaArchiviaBtn").disabled = true;
         document.getElementById("confermaArchiviaBtn").innerText = "Archiviazione...";
 
@@ -1952,7 +1986,35 @@ if (archiviaComandeStatsBtn) {
 // =====================================================
 // 🔹 Aggiunge "Snack" nei menu a tendina ruoli se attivo
 // =====================================================
+// BUG-93 (CHT-03): destinatari della chat calcolati dai reparti attivi in quel momento
+function opzioniDestinatariChat() {
+    let html = `
+          <option value="tutti">🌐 A Tutti</option>
+          <option value="admin">👑 @Admin</option>
+          <option value="cassa">💶 @Cassa</option>
+          <option value="cucina">🍳 @Cucina</option>
+          <option value="bere">🍺 @Bere</option>
+      `;
+    if (window.settings.snackAbilitato) html += `<option value="snack">🍟 @Snack</option>`;
+    if (window.settings.extra1Abilitato) html += `<option value="extra1">📦 @${escapeHtml(window.nomiRepartiExtra?.extra1 || 'Extra 1')}</option>`;
+    if (window.settings.extra2Abilitato) html += `<option value="extra2">📦 @${escapeHtml(window.nomiRepartiExtra?.extra2 || 'Extra 2')}</option>`;
+    if (window.settings.extra3Abilitato) html += `<option value="extra3">📦 @${escapeHtml(window.nomiRepartiExtra?.extra3 || 'Extra 3')}</option>`;
+    return html;
+}
+function aggiornaDestinatariChat() {
+    document.querySelectorAll(".chat-target-select").forEach(sel => {
+        const prima = sel.value;
+        sel.innerHTML = opzioniDestinatariChat();
+        if ([...sel.options].some(o => o.value === prima)) sel.value = prima;
+    });
+}
 function aggiornaSelectRuoliDinamici() {
+    aggiornaDestinatariChat(); // BUG-93
+    // BUG-96 (REP-01, REP-05): titoli e sezioni della Cassa dipendono dai reparti attivi e dai loro nomi
+    if (window.isLoggedInCassa && typeof caricaMenuCassa === "function") {
+        clearTimeout(window.__ridisegnoCassa);
+        window.__ridisegnoCassa = setTimeout(() => caricaMenuCassa(), 300);
+    }
     const profili = [
         { id: "snack", attivo: !!window.settings.snackAbilitato, label: "Snack" },
         { id: "extra1", attivo: !!window.settings.extra1Abilitato, label: window.nomiRepartiExtra?.extra1 || "Extra 1" },
@@ -2192,13 +2254,21 @@ function calcolaRichiesteDaPiatti(piatti) {
   (piatti || []).forEach(p => {
     const q = p.quantita || 1;
     // Usiamo il nuovo cervello!
-    getIngredientiEffettivi(p).forEach(ing => {
+    const aggiungi = ing => {
       if (ing.id) {
         byId[ing.id] = (parseFloat(byId[ing.id]) || 0) + (ing.qty * q);
       } else if (ing.nome) {
         const n = (ing.nome || "").trim().toLowerCase();
         byName[n] = (parseFloat(byName[n]) || 0) + (ing.qty * q);
       }
+    };
+    getIngredientiEffettivi(p).forEach(aggiungi);
+    // BUG-11: anche i contorni dei combo consumano i loro ingredienti (con le varianti del contorno)
+    (p.contorniScelti || []).forEach(cont => {
+      if (!cont) return;
+      const base = (window.menuData && cont.id && window.menuData[cont.id]) ? window.menuData[cont.id].ingredienti : cont.ingredienti;
+      if (!base || !base.length) return;
+      getIngredientiEffettivi({ ingredienti: base, varianti: cont.varianti || [] }).forEach(aggiungi);
     });
   });
   return { byId, byName };
@@ -2285,6 +2355,12 @@ async function applicaDecrementiIngredienti(richieste) {
 
   const firstFailId = failed[0].id;
   const info = ingData[firstFailId] ? ingData[firstFailId].nome : firstFailId;
+  // PAR-05: se nel frattempo un'altra cassa ha preso l'ultimo pezzo, il messaggio giusto è "quantità insufficiente"
+  const snapFail = failed[0].result && failed[0].result.snapshot ? failed[0].result.snapshot.val() : null;
+  const needFail = (jobs.find(j => j.id === firstFailId) || {}).need || 0;
+  if (snapFail && typeof snapFail.rimanente === "number" && snapFail.rimanente < needFail) {
+    return { success: false, message: `Quantità insufficiente per ${info} (necessarie ${needFail}, disponibili ${snapFail.rimanente})` };
+  }
   return { success: false, message: `Conflitto / transazione non completata per ${info}. Operazione annullata.` };
 }
 async function applicaIncrementiIngredienti(byIdMap) {
@@ -2446,6 +2522,7 @@ document.getElementById("loginBtn").addEventListener("click", async () => {
         // ================== LISTENER CONNESSIONE ==================
         db.ref(".info/connected").on("value", async (snapshot) => {
             const connected = snapshot.val();
+            window.__firebaseConnesso = connected === true; // SIC-06
 
             // 🟢 CLIENT ONLINE
             if (connected === true) {
@@ -2476,6 +2553,10 @@ document.getElementById("loginBtn").addEventListener("click", async () => {
 
             // 🔴 CLIENT OFFLINE
             if (connected === false && !isConnectionLost) {
+                // SIC-06: una caduta breve (< 2 s) non deve bloccare lo schermo né ricaricare la pagina:
+                // Firebase si ricollega da solo e invia le scritture rimaste in coda
+                await new Promise(r => setTimeout(r, 2000));
+                if (window.__firebaseConnesso || isConnectionLost) return;
                 isConnectionLost = true;
 
                 // Mostra loader offline e blocca UI
@@ -2498,6 +2579,13 @@ document.getElementById("loginBtn").addEventListener("click", async () => {
                             console.warn("Impossibile aggiornare stato online:", e);
                         }
 
+                        // SIC-08: se una comanda era in invio (magazzino già scalato, comanda non ancora salvata)
+                        // si aspetta che finisca prima di ricaricare, altrimenti la comanda va persa (max 20 s)
+                        const inizioAttesa = Date.now();
+                        while ((window.__invioInCorso || 0) > 0 && Date.now() - inizioAttesa < 20000) {
+                            await new Promise(r => setTimeout(r, 300));
+                        }
+
                         // Forza reload della pagina
                         location.reload();
                     }
@@ -2513,6 +2601,7 @@ document.getElementById("loginBtn").addEventListener("click", async () => {
 
             statusListenerRef = snap => {
                 const status = snap.val();
+                if (!status) return; // N13: dopo un ripristino/reset il nodo può non esistere
 
                 if (status.state === "offline") {
                     if (status.forzato === true) {
@@ -2928,12 +3017,13 @@ function mostraSchermata() {
         hideLoader();
     } else if (ruolo === "admin") {
         if (!checkOnline(true)) return;
-        window.isLoggedInAdmin = true;
+        window.isLoggedInAdmin = true; window.__adminReale = true; // BUG-01
 		document.getElementById("simulatoreRuoliDiv").style.display = "flex";
         window.isLoggedInCassa = false;
         if (typeof initPreordiniInterni === "function") initPreordiniInterni();
         document.getElementById("adminDiv").classList.remove("hidden");
         initIngredientiAdminRealtime();
+        avviaAscoltoBackupCloud(); // N7
         caricaGestioneComandeAdmin();
         caricaStatistiche();
         caricaMenuAdmin();
@@ -2980,25 +3070,44 @@ function mostraSchermata() {
         const snackDiv = document.getElementById("snackDiv");
         snackDiv.classList.add("hidden"); // forza sempre nascosto finché non si decide
 
-            if (ruolo === "snack") {
-                const attendiSnack = setInterval(() => {
-                    if (window.settings && typeof window.settings.snackAbilitato !== "undefined") {
-                        clearInterval(attendiSnack);
-                        if (window.settings.snackAbilitato) {
-                            snackDiv.classList.remove("hidden");
-                            // Carica tab completo con menu e ingredienti
-                            initRuoloTab("snack");
-                        } else {
-                            notify("⚠️ Il profilo Snack è disattivo nelle impostazioni.", "warning");
-                            snackDiv.classList.add("hidden");
-                        }
-                        hideLoader();
-                    }
-                }, 200);
-            } else {
+        if (["snack", "extra1", "extra2", "extra3"].includes(ruolo)) {
+            // REP-02 / REP-20 / UTE-07: legge lo stato dei reparti dal database (non dalla cache, che può non essere ancora pronta).
+            // Se il reparto dell'utente è spento, l'utente NON perde il suo ruolo: lavora sul monitor del reparto
+            // che in quel momento riceve i suoi piatti (Cucina per lo Snack, il fallback scelto per gli Extra).
+            const ruoloUtente = ruolo;
+            db.ref("impostazioni").once("value").then(snapImp => {
+                const imp = snapImp.val() || {};
+                ["snackAbilitato", "extra1Abilitato", "extra2Abilitato", "extra3Abilitato", "fallbackExtra1", "fallbackExtra2", "fallbackExtra3"]
+                    .forEach(k => { if (imp[k] !== undefined) window.settings[k] = imp[k]; });
+
+                const dest = repartoEffettivo(ruoloUtente);
+                const ruoloMonitor = dest === "cibo" ? "cucina" : dest;
+                if (ruoloMonitor !== ruoloUtente) {
+                    const nomeRep = r => r === "cucina" ? "Cucina" : r === "bere" ? "Bere" : r === "snack" ? "Snack" : (window.nomiRepartiExtra?.[r] || imp.nomiRepartiExtra?.[r] || r);
+                    const msg = ruoloUtente === "snack"
+                        ? `⚠️ Il profilo Snack è disattivo nelle impostazioni: lavori sul monitor ${nomeRep(ruoloMonitor)}.`
+                        : `⚠️ Il reparto ${nomeRep(ruoloUtente)} è spento: lavori sul monitor ${nomeRep(ruoloMonitor)}.`;
+                    notify(msg, "warn");
+                    ruolo = ruoloMonitor; // solo per questa sessione: il ruolo salvato nel database non cambia
+                    initChat();
+                }
+                if (ruolo === "snack") snackDiv.classList.remove("hidden");
+                initRuoloTab(ruolo);
+                hideLoader();
+            }).catch(err => {
+                console.error("Lettura impostazioni reparto fallita:", err);
+                initRuoloTab(ruolo);
+                hideLoader();
+            });
+        } else {
             initRuoloTab(ruolo);
             hideLoader();
         }
+    } else {
+        // SIC-13: account senza ruolo operativo ("utente" o vuoto): prima restava una schermata vuota con la sola barra in alto
+        hideLoader();
+        notify("⚠️ Il tuo account non ha ancora un ruolo assegnato. Chiedi all'amministratore di assegnartene uno.", "warn");
+        return;
     }
 initChat();
     // 🔹 ATTIVA I PREORDINI SOLO SE ABILITATI
@@ -3207,6 +3316,7 @@ function gestisciFondoCassa(forzaModifica = false) {
         const overlay = document.createElement("div");
         overlay.className = "modal-overlay";
         overlay.id = "modaleFondoCassa";
+        overlay.dataset.obbligatorio = "true"; // BUG-03
         overlay.style.zIndex = "10005";
 
         const modal = document.createElement("div");
@@ -3292,19 +3402,7 @@ function initChat() {
       targetSelect.id = `chatTarget${ruoloCap}`;
       targetSelect.className = "chat-target-select";
       
-      let optionsHtml = `
-          <option value="tutti">🌐 A Tutti</option>
-          <option value="admin">👑 @Admin</option>
-          <option value="cassa">💶 @Cassa</option>
-          <option value="cucina">🍳 @Cucina</option>
-          <option value="bere">🍺 @Bere</option>
-      `;
-      if (window.settings.snackAbilitato) optionsHtml += `<option value="snack">🍟 @Snack</option>`;
-      if (window.settings.extra1Abilitato) optionsHtml += `<option value="extra1">📦 @${window.nomiRepartiExtra?.extra1 || 'Extra 1'}</option>`;
-      if (window.settings.extra2Abilitato) optionsHtml += `<option value="extra2">📦 @${window.nomiRepartiExtra?.extra2 || 'Extra 2'}</option>`;
-      if (window.settings.extra3Abilitato) optionsHtml += `<option value="extra3">📦 @${window.nomiRepartiExtra?.extra3 || 'Extra 3'}</option>`;
-      
-      targetSelect.innerHTML = optionsHtml;
+      targetSelect.innerHTML = opzioniDestinatariChat(); // BUG-93: stessa funzione usata quando cambiano i reparti
       chatInputBar.insertBefore(targetSelect, chatInput);
   }
 
@@ -3510,7 +3608,7 @@ function mostraAdminDaSimulazione() {
     
     // Ripristina variabili globali
     ruolo = "admin";
-    window.isLoggedInAdmin = true;
+    window.isLoggedInAdmin = true; window.__adminReale = true; // BUG-01
     window.isLoggedInCassa = false;
 	document.getElementById("simulatoreRuoliDiv").style.display = "flex";
 	if (typeof aggiornaVisibilitaTastoMansionario === "function") aggiornaVisibilitaTastoMansionario();
@@ -3640,8 +3738,71 @@ document.getElementById("logoutBtn").addEventListener("click", async () => {
 document.getElementById("letteraComanda").addEventListener("input", function() {
     this.value = this.value.replace(/[^a-zA-Z]/g, '').toUpperCase();
 });
+// Reparto che prepara davvero i piatti di un reparto, seguendo i reparti spenti e i loro fallback.
+// Ritorna "cibo" (Cucina), "bere", "snack", "extra1", "extra2" o "extra3".
+// BUG-16: prima un fallback verso un reparto a sua volta spento (es. Snack OFF o un altro Extra OFF)
+// mandava i piatti in una lista che nessun monitor mostrava.
+function repartoEffettivo(rep, visitati = []) {
+    const s = window.settings || {};
+    const attivo = v => v === true || v === "true";
+    if (!rep || rep === "cibo" || rep === "cucina" || rep === "cibi") return "cibo";
+    if (rep === "bere" || rep === "bevande") return "bere";
+    if (visitati.includes(rep)) return "cibo"; // catena circolare: si va in Cucina
+    if (rep === "snack") return attivo(s.snackAbilitato) ? "snack" : "cibo";
+    if (/^extra[123]$/.test(rep)) {
+        if (attivo(s[rep + "Abilitato"])) return rep;
+        const fb = s["fallback" + rep.charAt(0).toUpperCase() + rep.slice(1)] || "cibo";
+        return repartoEffettivo(fb, visitati.concat(rep));
+    }
+    return "cibo";
+}
+// BUG-114: dal carrello attuale toglie le quantità già inviate (stesso piatto, stesse varianti); restano solo le aggiunte fatte durante l'invio
+function togliPiattiGiaInviati(carrello, inviati) {
+    const firma = p => { const c = Object.assign({}, p); delete c.quantita; return JSON.stringify(c); };
+    const daTogliere = {};
+    (inviati || []).forEach(p => { const k = firma(p); daTogliere[k] = (daTogliere[k] || 0) + (Number(p.quantita) || 0); });
+    const resto = [];
+    (carrello || []).forEach(p => {
+        const k = firma(p);
+        const togli = Math.min(daTogliere[k] || 0, Number(p.quantita) || 0);
+        if (togli) daTogliere[k] -= togli;
+        const q = (Number(p.quantita) || 0) - togli;
+        if (q > 0) resto.push(Object.assign(p, { quantita: q }));
+    });
+    return resto;
+}
+// N11 / BUG-116 (CON-08): se un reparto viene spento mentre ha comande da preparare, i suoi piatti finiscono nel
+// reparto di destinazione (fallback). Se quel reparto aveva già finito, deve tornare "da fare",
+// altrimenti la comanda risultava completa senza che il piatto fosse stato preparato.
+function riapriRepartoDestinazione(c, id) {
+    const listePerRep = separaComanda(piattiArray(c.piatti));
+    const statoDiRep = { cibo: "statoCucina", bere: "statoBere", snack: "statoSnack", extra1: "statoExtra1", extra2: "statoExtra2", extra3: "statoExtra3" };
+    ["snack", "extra1", "extra2", "extra3"].forEach(rep => {
+        const k = statoDiRep[rep];
+        if ((listePerRep[rep] || []).length > 0 || !c[k] || c[k] === "completato") return;
+        const dest = repartoEffettivo(rep);
+        const kDest = statoDiRep[dest];
+        if (kDest && (listePerRep[dest] || []).length > 0 && c[kDest] === "completato") {
+            c[kDest] = "da fare";
+            setTimeout(() => { db.ref("comande/" + id).update({ [kDest]: "da fare" }).catch(() => null); }, 0);
+        }
+    });
+}
+// BUG-116: chiamata dall'Admin quando spegne Snack o un reparto Extra
+async function migraComandeRepartiSpenti() {
+    if (!window.isLoggedInAdmin) return;
+    try {
+        const imp = (await db.ref("impostazioni").once("value")).val() || {};
+        ["snackAbilitato", "extra1Abilitato", "extra2Abilitato", "extra3Abilitato", "fallbackExtra1", "fallbackExtra2", "fallbackExtra3"]
+            .forEach(k => { if (imp[k] !== undefined) window.settings[k] = imp[k]; });
+        const snap = await db.ref("comande").once("value");
+        snap.forEach(s => { riapriRepartoDestinazione(s.val() || {}, s.key); });
+    } catch (e) {
+        console.warn("Spostamento comande del reparto spento non riuscito:", e);
+    }
+}
 function separaComanda(items) {
-    if (!Array.isArray(items)) return { cibo: [], bere: [], snack: [], extra1: [], extra2: [], extra3: [] };
+    if (!Array.isArray(items)) items = (items && typeof items === "object") ? Object.values(items) : []; // N12
 
     let cibo = [], bere = [], snack = [], extra1 = [], extra2 = [], extra3 = [];
 
@@ -3666,12 +3827,13 @@ function separaComanda(items) {
         
         // Incanaliamo le comande nel posto giusto
         // Incanaliamo le comande nel posto giusto in base al Fallback scelto
-        if (cat === "extra1" || tip === "extra1" || (lE1 && (cat === lE1 || tip === lE1)) || cat === "risto") return extra1Abilitato ? "extra1" : (window.settings.fallbackExtra1 || "cibo");
-        if (cat === "extra2" || tip === "extra2" || (lE2 && (cat === lE2 || tip === lE2))) return extra2Abilitato ? "extra2" : (window.settings.fallbackExtra2 || "cibo");
-        if (cat === "extra3" || tip === "extra3" || (lE3 && (cat === lE3 || tip === lE3))) return extra3Abilitato ? "extra3" : (window.settings.fallbackExtra3 || "cibo");
-        
-        if (cat === "snack" || cat.includes("fritti") || tip === "snack" || nom.includes("patatine") || nom.includes("fritto")) {
-            return snackAbilitato ? "snack" : "cibo";
+        // Se il reparto è spento si segue il fallback fino a un reparto acceso (BUG-16)
+        if (cat === "extra1" || tip === "extra1" || (lE1 && (cat === lE1 || tip === lE1)) || cat === "risto") return repartoEffettivo("extra1");
+        if (cat === "extra2" || tip === "extra2" || (lE2 && (cat === lE2 || tip === lE2))) return repartoEffettivo("extra2");
+        if (cat === "extra3" || tip === "extra3" || (lE3 && (cat === lE3 || tip === lE3))) return repartoEffettivo("extra3");
+
+        if (cat === "snack" || cat.includes("fritti") || tip === "snack") {
+            return repartoEffettivo("snack");
         }
         return "cibo";
     }
@@ -3810,7 +3972,7 @@ async function caricaMenuCassa() {
                  // Adattiamo l'altezza in modo che non superi lo schermo, ma sia "libera" di rimpicciolirsi
                  divParent.style.height = "auto"; 
                  divParent.style.maxHeight = "calc(100vh - 120px)"; 
-                 divParent.style.overflow = "hidden"; 
+                 divParent.style.overflow = "auto"; // BUG-112 (UI-06): con tanti piatti i bottoni in fondo venivano tagliati
                  
                  const scontiCont = document.getElementById("scontiGlobaliCassaContainer");
                  if (scontiCont) {
@@ -3870,7 +4032,9 @@ async function caricaMenuCassa() {
                     if (typeof apriPopupCombo === "function") apriPopupCombo(id, "cassa");
                     return;
                 }
-                const esiste = comandaCorrente.find(i => i.nome === item.nome);
+                // BUG-25: non unire il pezzo nuovo a una riga con varianti/contorni/note (es. "senza Cipolla")
+                const esiste = comandaCorrente.find(i => i.nome === item.nome
+                    && !(i.varianti && i.varianti.length) && !(i.contorniScelti && i.contorniScelti.length) && !i.note);
                 if (esiste) {
                     esiste.quantita += quant;
                     esiste.sconto = item.sconto || null;
@@ -3978,7 +4142,8 @@ async function caricaMenuCassa() {
                      extra3: { id: "menuExtra3", nome: window.nomiRepartiExtra?.extra3 || "Extra 3", enabled: true, color: "#795548" }
                  };
                  
-                 const conf = containerIdMap[ctg] || containerIdMap["cibi"];
+                 // BUG-104 (MNU-15): con Snack spento i piatti Snack vanno in Cucina → si vendono dalla sezione Cibi (come nei Preordini)
+                 const conf = (ctg === "snack" && !window.settings.snackAbilitato) ? containerIdMap["cibi"] : (containerIdMap[ctg] || containerIdMap["cibi"]);
                  if (conf && conf.enabled) {
                       const div = document.getElementById(conf.id);
                       if (div) {
@@ -4032,7 +4197,7 @@ async function caricaMenuCassa() {
                      cibi: "grid-cibi", bevande: "grid-bevande", snack: "grid-snack",
                      extra1: "grid-extra1", extra2: "grid-extra2", extra3: "grid-extra3"
                  };
-                 const targetGridId = gridIdMap[ctgStandard] || "grid-cibi";
+                 const targetGridId = (ctgStandard === "snack" && !window.settings.snackAbilitato) ? "grid-cibi" : (gridIdMap[ctgStandard] || "grid-cibi"); // BUG-104
                  const targetGrid = document.getElementById(targetGridId);
                  if (targetGrid) targetGrid.appendChild(btn);
             }
@@ -4057,7 +4222,14 @@ async function caricaMenuCassa() {
                 // FIX: Riattiva l'aggiornamento degli ingredienti critici in tempo reale
                 if (typeof aggiornaListaIngredientiCritici === "function") aggiornaListaIngredientiCritici(); 
             });
-        menuRef.on("value", snap => { window.menuData = snap.val() || {}; aggiornaBottoniBloccati(); });
+        // BUG-101 (MNU-14, SCO-08): se il menu cambia (prezzo, sconto, categoria…) i bottoni vanno ridisegnati
+        let firmaMenuDisegnato = JSON.stringify(window.menuData);
+        menuRef.on("value", snap => {
+            window.menuData = snap.val() || {};
+            const firmaMenu = JSON.stringify(window.menuData);
+            if (firmaMenu !== firmaMenuDisegnato) { firmaMenuDisegnato = firmaMenu; renderMenuCassa(); }
+            aggiornaBottoniBloccati();
+        });
         initBloccoPiattiListener();
     });
 }
@@ -4144,6 +4316,12 @@ function aggiornaBottoniBloccati() {
 			let repMatch = ctg;
 			if (ctg === "cibi") repMatch = "cucina";
 			if (ctg === "bevande") repMatch = "bere";
+			// BUG-26: conta il reparto che PREPARA il piatto (es. Snack spento → Cucina, Extra spento → fallback)
+			try {
+			    const sepChiusura = separaComanda([{ nome: item.nome, categoria: item.categoria, tipo: item.tipo, quantita: 1 }]);
+			    const destChiusura = Object.keys(sepChiusura).find(k => sepChiusura[k].length > 0);
+			    if (destChiusura) repMatch = destChiusura === "cibo" ? "cucina" : destChiusura;
+			} catch (e) {}
 			
 			if (window.repartiChiusi && window.repartiChiusi[repMatch] === true) {
 			    disponibile = false;
@@ -4264,12 +4442,8 @@ function aggiornaComandaCorrente(){
         
 
         if (window.settings.sistemaExtraAbilitato) {
-		    span.onclick = () => apriPopupVarianti(idx);
 		    span.title = "Clicca per personalizzare le varianti";
-		} else {
-		    span.onclick = null;
-		    span.style.cursor = "default";
-		}
+		} // BUG-27: con Sistema Extra OFF la riga resta cliccabile (solo rimozione ingredienti)
 
 
 
@@ -4316,7 +4490,7 @@ function aggiornaComandaCorrente(){
         div.appendChild(d);
 
 
-        tot += calcolaPrezzoConSconto(i);
+        tot += calcolaPrezzoConSconto(i, comandaCorrente);
     });
     // --- INIZIO MATEMATICA SCONTO GLOBALE ---
     if (window.scontiGlobaliAbilitati && window.scontoGlobaleCorrente) {
@@ -4402,19 +4576,21 @@ function aggiornaComandaCorrente(){
 function getIngredientiEffettivi(p) {
     let mappa = {}; 
     // Aggiungiamo base
+    const chiave = x => x.id || ("nome:" + (x.nome || "").trim().toLowerCase());
     (p.ingredienti || []).forEach(i => {
-        mappa[i.id] = { id: i.id, nome: i.nome, qty: parseFloat(i.qtyPerUnit || 1) };
+        mappa[chiave(i)] = { id: i.id, nome: i.nome, qty: parseFloat(i.qtyPerUnit || 1) };
     });
     // Applichiamo le varianti (+ o -)
     (p.varianti || []).forEach(v => {
+        const k = chiave(v);
         if (v.tipo === "aggiunta") {
-            if (mappa[v.id]) mappa[v.id].qty += parseFloat(v.qty || 1);
-            else mappa[v.id] = { id: v.id, nome: v.nome, qty: parseFloat(v.qty || 1) };
+            if (mappa[k]) mappa[k].qty += parseFloat(v.qty || 1);
+            else mappa[k] = { id: v.id, nome: v.nome, qty: parseFloat(v.qty || 1) };
         } else if (v.tipo === "rimozione") {
-            if (mappa[v.id]) {
-                const baseQty = p.ingredienti.find(i => i.id === v.id)?.qtyPerUnit || 1;
-                mappa[v.id].qty = Math.max(0, mappa[v.id].qty - baseQty);
-                if (mappa[v.id].qty === 0) delete mappa[v.id];
+            if (mappa[k]) {
+                const baseQty = (p.ingredienti || []).find(i => chiave(i) === k)?.qtyPerUnit || 1;
+                mappa[k].qty = Math.max(0, mappa[k].qty - baseQty);
+                if (mappa[k].qty === 0) delete mappa[k];
             }
         }
     });
@@ -4716,7 +4892,8 @@ function calcolaPrezzoConSconto(piatto, comandaIntera = null){
     if(!piatto.sconto) return prezzoBaseEExtra * q;
 
     if(piatto.sconto.tipo === "percentuale"){
-        return prezzoBaseEExtra * q * (1 - (Number(piatto.sconto.valore)||0)/100);
+        // BUG-47: lo sconto % vale sul prezzo del piatto; aggiunte e contorni restano a prezzo pieno (come nella pagina preordini)
+        return (piatto.prezzo * (1 - (Number(piatto.sconto.valore)||0)/100) + (piatto.extraPrezzo || 0)) * q;
     } 
 
     if(piatto.sconto.tipo === "x_paga_y" || piatto.sconto.tipo === "x_paga_y_fisso"){
@@ -4871,7 +5048,17 @@ function renderListaPiattiCombo(piattoCombo) {
     let piattiAmmessi = [];
     Object.entries(window.menuData || {}).forEach(([pId, p]) => {
         if (arrayIDValidi.includes(pId) && !p.bloccato) {
-            piattiAmmessi.push({ id: pId, ...p });
+            // BUG-29: niente contorni con ingredienti esauriti o preparati da un reparto chiuso
+            const ingDataCombo = window.ingredientData || {};
+            const esaurito = (p.ingredienti || []).some(ing => ing && ing.id && ingDataCombo[ing.id] &&
+                (ingDataCombo[ing.id].disponibile === false || ingDataCombo[ing.id].rimanente === 0));
+            let repChiuso = false;
+            try {
+                const sepC = separaComanda([{ nome: p.nome, categoria: p.categoria, tipo: p.tipo, quantita: 1 }]);
+                const destC = Object.keys(sepC).find(k => sepC[k].length > 0);
+                repChiuso = !!(destC && window.repartiChiusi && window.repartiChiusi[destC === "cibo" ? "cucina" : destC] === true);
+            } catch (e) {}
+            if (!esaurito && !repChiuso) piattiAmmessi.push({ id: pId, ...p });
         }
     });
 
@@ -4908,6 +5095,7 @@ function renderListaPiattiCombo(piattoCombo) {
             }
         }
         totaleExtra += Math.max(0, costoGruppo);
+        g.costoUnitario = Math.max(0, costoGruppo) / g.count; // prezzo scontato di ogni contorno del gruppo (serve a prezzoPagato)
     });
 
     const extraEl = document.getElementById("totaleExtraCombo");
@@ -4960,7 +5148,8 @@ function renderListaPiattiCombo(piattoCombo) {
                     id: c.id, 
                     nome: c.nome,
                     prezzoOriginale: c.prezzoBase,
-                    prezzoPagato: (index >= maxGratis) ? c.prezzoBase : 0, 
+                    // NES-02: prezzo già scontato; prima qui c'era il prezzo pieno e "Salva" nelle varianti ricalcolava il menu senza lo sconto del contorno
+                    prezzoPagato: (index >= maxGratis) ? ((gruppiPagamento[c.id || c.nome] && gruppiPagamento[c.id || c.nome].costoUnitario !== undefined) ? gruppiPagamento[c.id || c.nome].costoUnitario : c.prezzoBase) : 0, 
                     isGratis: (index < maxGratis),
                     categoria: window.menuData[c.id]?.categoria || "cibi" // <--- AGGIUNTO QUESTO
                 });
@@ -5107,8 +5296,18 @@ function caricaComandeCassa() {
   const div = document.getElementById("comandeCassa");
   showLoader(); // 🔹 mostra la rotellina all'inizio
 
-  // Listener realtime
-  db.ref("comande").on("value", snap => {
+  // BUG-106 (CAS-34): se l'Admin cambia le esclusioni il box va ricalcolato subito con le comande già note
+  if (!window.__ascoltoEsclusioniTempo) {
+      window.__ascoltoEsclusioniTempo = true;
+      db.ref("impostazioni/esclusioniTempoCassa").on("value", () => {
+          if (window.__ultimeComandeCassa) aggiornaTempoMedioCassa(window.__ultimeComandeCassa);
+      });
+  }
+
+  // Listener realtime (BUG-109: si toglie quello vecchio, altrimenti ogni ricarica ne aggiungeva uno)
+  if (window.__listenerListaCassa) db.ref("comande").off("value", window.__listenerListaCassa);
+  window.__listenerListaCassa = db.ref("comande").on("value", snap => {
+    window.__ultimeComandeCassa = snap.val() || {};
     aggiornaTempoMedioCassa(snap.val() || {});
     const ordiniIds = new Set();
 
@@ -5125,7 +5324,7 @@ function caricaComandeCassa() {
       const id = s.key;
       ordiniIds.add(id);
 
-      const { cibo, bere, snack } = separaComanda(c.piatti || []);
+      const { cibo, bere, snack, extra1, extra2, extra3 } = separaComanda(piattiArray(c.piatti)); // BUG-30: anche gli Extra
       function formattaPiatto(i) {
           // --- MAGIA PER PIATTO PRINCIPALE ---
           let nomePulito = i.nome || "";
@@ -5259,7 +5458,14 @@ function caricaComandeCassa() {
             <div style="margin-bottom:2px; margin-left:20px;">Piatti: ${piattiCibo}</div>
             <div style="margin-bottom:2px; margin-left:20px;">Bevande: ${piattiBere}</div>
             ${window.settings.snackAbilitato ? `<div style="margin-bottom:2px; margin-left:20px;">Snack: ${piattiSnack}</div>` : ''}
-            ${c.note ? `<div style="margin-left:20px; font-style:italic; color:#555;">Note: ${c.note}</div>` : ""}
+            ${[["extra1", extra1, "statoExtra1"], ["extra2", extra2, "statoExtra2"], ["extra3", extra3, "statoExtra3"]]
+                .filter(([, lista]) => lista && lista.length > 0)
+                .map(([rep, lista, k]) => {
+                    const nomeRep = (window.nomiRepartiExtra && window.nomiRepartiExtra[rep]) || rep;
+                    const col = c[k] === "completato" ? "green" : c[k] === "in elaborazione" ? "orange" : "red";
+                    return `<div style="margin-bottom:2px; margin-left:20px;">${escapeHtml(nomeRep)}: ${lista.map(formattaPiatto).join(" | ")} <span style="color:${col}; font-weight:bold;">(${c[k] || "—"})</span></div>`;
+                }).join("")}
+            ${c.note ? `<div style="margin-left:20px; font-style:italic; color:#555;">Note: ${escapeHtml(c.note)}</div>` : ""}
 
 
             <div>
@@ -5282,13 +5488,13 @@ function caricaComandeCassa() {
             d.dataset.numero = (c.numero + (c.lettera || "")).toUpperCase();
             d.dataset.tavolo = c.tavolo ? c.tavolo.toString().toLowerCase() : "";
             d.dataset.orario = c.orario || "";
-            d.dataset.prodotti = (c.piatti || []).map(p => p.nome).join(" ").toLowerCase();
+            d.dataset.prodotti = piattiArray(c.piatti).map(p => p.nome).join(" ").toLowerCase();
             div.prepend(d);
         } else {
             d.dataset.numero = (c.numero + (c.lettera || "")).toUpperCase();
             d.dataset.tavolo = c.tavolo ? c.tavolo.toString().toLowerCase() : "";
             d.dataset.orario = c.orario || "";
-            d.dataset.prodotti = (c.piatti || []).map(p => p.nome).join(" ").toLowerCase();
+            d.dataset.prodotti = piattiArray(c.piatti).map(p => p.nome).join(" ").toLowerCase();
         }
         // aggiorno contenuto
         d.innerHTML = nuovoHtml;
@@ -5322,9 +5528,15 @@ function caricaComandeCassa() {
         d.appendChild(timeDiv);
 
         // evidenziazione/blink per nuove
+        // BUG-69: prima a ogni aggiornamento ripartiva il lampeggio di TUTTE le comande "da fare"
+        window.__vistiListaCassa = window.__vistiListaCassa || new Set();
         if (c.statoCucina === "da fare" || c.statoBere === "da fare") {
-            d.classList.add("newOrder", "blink");
-            setTimeout(() => d.classList.remove("blink"), 3000);
+            d.classList.add("newOrder");
+            if (!window.__vistiListaCassa.has(id)) {
+                window.__vistiListaCassa.add(id);
+                d.classList.add("blink");
+                setTimeout(() => d.classList.remove("blink"), 3000);
+            }
         } else {
             d.classList.remove("newOrder", "blink");
         }
@@ -5369,32 +5581,19 @@ async function caricaIngredienti() {
         // 🔥 FIX PRESTAZIONI: Leggiamo il menu UNA SOLA VOLTA, fuori dal ciclo degli ingredienti!
         const snapMenu = await db.ref("menu").once("value");
         const menuData = snapMenu.val() || {};
+        window.menuData = menuData; // BUG-100 (MAG-15): categoriaHaPiatti() legge window.menuData
 
         // 🔹 Controllo automatico: blocca/sblocca piatti in base agli ingredienti
-        for (const ingId in data) {
-            const ing = data[ingId];
-            if (!ing) continue;
-
-            // Controlla se l'ingrediente è finito
-            const finito = (ing.disponibile === false || (ing.rimanente !== null && ing.rimanente !== undefined && ing.rimanente <= 0));
-
+        // BUG-118 (MAG-16): il piatto è bloccato se ALMENO UNO dei suoi ingredienti è finito
+        // (prima un ingrediente disponibile toglieva il blocco messo da un altro finito). Scrive solo l'Admin.
+        if (window.isLoggedInAdmin) {
+            const ingFinito = ing => !!ing && (ing.disponibile === false || (ing.rimanente !== null && ing.rimanente !== undefined && ing.rimanente <= 0));
             for (const [pid, piatto] of Object.entries(menuData)) {
-                if (!piatto.ingredienti) continue;
-
-                // Verifica se il piatto usa questo ingrediente
-                const usa = piatto.ingredienti.some(i => i.id === ingId);
-                if (!usa) continue;
-
-                // Se l’ingrediente è finito → attiva bloccoIngredienti
-                if (finito) {
-                    if (piatto.bloccoIngredienti !== true) {
-                        await db.ref(`menu/${pid}/bloccoIngredienti`).set(true);
-                    }
-                } else {
-                    // Ingrediente disponibile → togli solo il blocco automatico
-                    if (piatto.bloccoIngredienti === true) {
-                        await db.ref(`menu/${pid}/bloccoIngredienti`).set(false);
-                    }
+                if (!piatto || !piatto.ingredienti) continue;
+                const ingrPiatto = Array.isArray(piatto.ingredienti) ? piatto.ingredienti : Object.values(piatto.ingredienti);
+                const bloccato = ingrPiatto.some(i => i && ingFinito(data[i.id]));
+                if (bloccato !== (piatto.bloccoIngredienti === true)) {
+                    await db.ref(`menu/${pid}/bloccoIngredienti`).set(bloccato).catch(e => console.warn("bloccoIngredienti:", e));
                 }
             }
         }
@@ -5465,14 +5664,14 @@ async function caricaIngredienti() {
                     const btnDisp = document.createElement("button");
                     btnDisp.innerText = "Disponibile";
                     btnDisp.onclick = async () => {
-                        await db.ref(`ingredienti/${ing.id}`).update({ rimanente: null, disponibile: true });
+                        await db.ref(`ingredienti/${ing.id}`).update({ rimanente: ing.rimanentePrecedente > 0 ? ing.rimanentePrecedente : null, disponibile: true, rimanentePrecedente: null }); // BUG-31
                         await caricaIngredienti();
                     };
 
                     const btnEs = document.createElement("button");
                     btnEs.innerText = "Esaurito";
                     btnEs.onclick = async () => {
-                        await db.ref(`ingredienti/${ing.id}`).update({ rimanente: 0, disponibile: false });
+                        await db.ref(`ingredienti/${ing.id}`).update({ rimanente: 0, disponibile: false, rimanentePrecedente: ing.rimanente > 0 ? ing.rimanente : (ing.rimanentePrecedente || null) });
                         await caricaIngredienti();
                     };
 
@@ -5694,9 +5893,7 @@ async function caricaIngredienti() {
                         };
                     };
                     
-                    if (window.settings.sistemaExtraAbilitato) {
-                        row.appendChild(btnExtra);
-                    }
+                    row.appendChild(btnExtra); // BUG-32: nome, categoria e unità si devono poter modificare sempre
 
                     qtyInput.onchange = async (e) => {
                         let newQty = e.target.value === "" ? null : parseFloat(e.target.value);
@@ -5709,11 +5906,12 @@ async function caricaIngredienti() {
                     };
                     
                     const selectUnita = document.createElement("select");
-                    ["pz", "kg", "g", "l", "ml", "Lattina 33cl"].forEach(u => {
+                    // BUG-99 (MAG-14): anche l'opzione "Nessuna" (unità vuota), come nella creazione dell'ingrediente
+                    ["", "pz", "kg", "g", "l", "ml", "Lattina 33cl"].forEach(u => {
                         const opt = document.createElement("option");
                         opt.value = u;
-                        opt.innerText = u;
-                        if(ing.unita === u) opt.selected = true;
+                        opt.innerText = u || "Nessuna";
+                        if((ing.unita || "") === u) opt.selected = true;
                         selectUnita.appendChild(opt);
                     });
                     
@@ -5791,18 +5989,19 @@ function renderIngredientOptionsForCategory(cat, container) {
 
     const qty = document.createElement("input");
     qty.type = "number";
-    qty.min = 1;
+    qty.min = "0.01";
+    qty.step = "any"; // BUG-33
     qty.value = (window.selectedMap && window.selectedMap[it.id]) ? window.selectedMap[it.id] : 1;
     qty.style.width = "70px";
     abilitaIncrementoDinamico(qty);
 
     // aggiorna mappa quando cambia checkbox o qty
     chk.addEventListener("change", () => {
-        if (chk.checked) window.selectedMap[it.id] = parseInt(qty.value) || 1;
+        if (chk.checked) window.selectedMap[it.id] = parseFloat(String(qty.value).replace(",", ".")) > 0 ? parseFloat(String(qty.value).replace(",", ".")) : 1;
         else delete window.selectedMap[it.id];
     });
     qty.addEventListener("input", () => {
-        if (chk.checked) window.selectedMap[it.id] = parseInt(qty.value) || 1;
+        if (chk.checked) window.selectedMap[it.id] = parseFloat(String(qty.value).replace(",", ".")) > 0 ? parseFloat(String(qty.value).replace(",", ".")) : 1;
     });
 
     if (it.disponibile === false) { chk.disabled = true; qty.disabled = true; }
@@ -6029,8 +6228,14 @@ function applicaFiltriAvanzati(prefix, containerId) {
         if (orarioDa || orarioA) {
             const orarioOrdine = ordine.dataset.orario;
             if (orarioOrdine) {
-                if (orarioDa && orarioOrdine < orarioDa) mostra = false;
-                if (orarioA && orarioOrdine > orarioA) mostra = false;
+                const o = orarioOrdine.slice(0, 5); // "HH:MM" come i campi orario
+                if (orarioDa && orarioA && orarioDa > orarioA) {
+                    // BUG-56: intervallo che passa la mezzanotte → vale se è dopo "Da" OPPURE prima di "A"
+                    if (o < orarioDa && o > orarioA) mostra = false;
+                } else {
+                    if (orarioDa && o < orarioDa) mostra = false;
+                    if (orarioA && o > orarioA) mostra = false;
+                }
             } else {
                 mostra = false; 
             }
@@ -6083,8 +6288,11 @@ async function caricaGestioneComandeAdmin() {
             const c = s.val(); 
             const id = s.key;
 
-            const { cibo, bere, snack, extra1, extra2, extra3 } = separaComanda(c.piatti || []);
+            const { cibo, bere, snack, extra1, extra2, extra3 } = separaComanda(piattiArray(c.piatti));
             
+            // N11 (CON-08): vedi riapriRepartoDestinazione
+            riapriRepartoDestinazione(c, id);
+
             // 🔹 Evita loop: aggiorna solo localmente, non scrivere subito su Firebase
             if ((!snack || snack.length === 0) && c.statoSnack !== "completato") { c.statoSnack = "completato"; setTimeout(() => { db.ref("comande/" + id).update({ statoSnack: "completato" }).catch(err => null); }, 0); }
             if ((!extra1 || extra1.length === 0) && c.statoExtra1 !== "completato") { c.statoExtra1 = "completato"; setTimeout(() => { db.ref("comande/" + id).update({ statoExtra1: "completato" }).catch(err => null); }, 0); }
@@ -6218,7 +6426,7 @@ async function caricaGestioneComandeAdmin() {
             riga.dataset.orario = c.orario || "";
             
             // Estraggo tutti i nomi dei piatti in una stringa per facilitare la ricerca prodotto
-            const stringaPiatti = (c.piatti || []).map(p => p.nome).join(" ").toLowerCase();
+            const stringaPiatti = piattiArray(c.piatti).map(p => p.nome).join(" ").toLowerCase();
             riga.dataset.prodotti = stringaPiatti;
 
             // 1. PRIMA creo il mainDiv e il numDiv
@@ -6230,7 +6438,7 @@ async function caricaGestioneComandeAdmin() {
             
             // 2. DOPO posso aggiungere l'etichetta visiva del tavolo
             if (c.tavolo) {
-                numDiv.innerHTML += ` <span style="color:#007bff; margin-left: 10px;">(🪑 Tav: ${c.tavolo})</span>`;
+                numDiv.innerHTML += ` <span style="color:#007bff; margin-left: 10px;">(🪑 Tav: ${escapeHtml(c.tavolo)})</span>`;
             }
 
             // 3. Infine assemblo il tutto
@@ -6257,7 +6465,7 @@ async function caricaGestioneComandeAdmin() {
             // se ci sono note, aggiungile
             if (c.note) {
                 const noteDiv = document.createElement("div");
-                noteDiv.innerHTML = `<i>Note: ${c.note}</i>`;
+                noteDiv.innerHTML = `<i>Note: ${escapeHtml(c.note)}</i>`;
                 noteDiv.style.color = "#555";
                 noteDiv.style.marginTop = "4px";
                 piattiDiv.appendChild(noteDiv);
@@ -6312,16 +6520,18 @@ async function caricaGestioneComandeAdmin() {
                     cancelText: "Annulla",
                     onConfirm: async () => {
                         try {
-                            for (const p of c.piatti || []) {
-                                for (const i of (p.ingredienti || [])) {
-                                    const qty = (i.qtyPerUnit || 1) * (p.quantita || 1);
-                                    if (i.id) await applicaIncrementoSingolo(i.id, qty);
-                                    else {
-                                        const nameLow = (i.nome||"").trim().toLowerCase();
-                                        const mapped = Object.keys(ingredientData).find(k => (ingredientData[k].nome||"").trim().toLowerCase() === nameLow);
-                                        if (mapped) await applicaIncrementoSingolo(mapped, qty);
-                                    }
-                                }
+                            // BUG-10: restituisce esattamente ciò che l'invio aveva scalato (varianti, aggiunte e contorni compresi)
+                            if (!window.menuData) window.menuData = (await db.ref("menu").once("value")).val() || {};
+                            const richieste = calcolaRichiesteDaPiatti(piattiArray(c.piatti));
+                            // CON-11: se la restituzione di un ingrediente non riesce ci si ferma, senza cancellare la comanda
+                            const restituisci = async (idIng, q) => {
+                                const r = await applicaIncrementoSingolo(idIng, q);
+                                if (r && r.success === false) throw new Error("magazzino non aggiornato (" + ((ingredientData[idIng] || {}).nome || idIng) + ")");
+                            };
+                            for (const idIng in richieste.byId) await restituisci(idIng, richieste.byId[idIng]);
+                            for (const nameLow in richieste.byName) {
+                                const mapped = Object.keys(ingredientData).find(k => (ingredientData[k].nome||"").trim().toLowerCase() === nameLow);
+                                if (mapped) await restituisci(mapped, richieste.byName[nameLow]);
                             }
                             await db.ref("comande/"+id).remove();
 							logAttivita(`Ha eliminato la comanda #${c.numero}`);
@@ -6407,9 +6617,16 @@ async function caricaGestioneComandeAdmin() {
             riga.appendChild(buttonsDiv);
 
             // --- Mostra metodo pagamento ---
+            // BUG-110 (ADC-01): anche il totale della comanda
+            if (typeof c.totale === "number") {
+                const totDivAdmin = document.createElement("div");
+                totDivAdmin.innerHTML = `<b>Totale:</b> €${c.totale.toFixed(2)}`;
+                totDivAdmin.style.marginTop = "2px";
+                riga.appendChild(totDivAdmin);
+            }
             if (c.metodoPagamento) {
             const mpDiv = document.createElement("div");
-            mpDiv.innerHTML = `<b>Pagamento:</b> ${c.metodoPagamento}`;
+            mpDiv.innerHTML = `<b>Pagamento:</b> ${escapeHtml(c.metodoPagamento)}`;
             mpDiv.style.marginTop = "2px";
             mpDiv.style.fontStyle = "italic";
             mpDiv.style.color = "#333";
@@ -6425,10 +6642,14 @@ async function caricaGestioneComandeAdmin() {
 
 
             // Lampeggio nuova comanda
+            window.__vistiListaAdmin = window.__vistiListaAdmin || new Set();
             if(c.statoCucina==="da fare" || c.statoBere==="da fare"){
                 riga.classList.add("newOrder");
-                riga.classList.add("blink");
-                setTimeout(()=>riga.classList.remove("blink"),3000);
+                if (!window.__vistiListaAdmin.has(id)) { // BUG-69: solo le comande appena arrivate
+                    window.__vistiListaAdmin.add(id);
+                    riga.classList.add("blink");
+                    setTimeout(()=>riga.classList.remove("blink"),3000);
+                }
             } else {
                 riga.classList.remove("newOrder");
                 riga.classList.remove("blink");
@@ -6555,7 +6776,7 @@ function aggiornaDashboardAdmin(comandeData) {
 
     // 1. Raccolta Dati
     Object.entries(comandeData).forEach(([id, c]) => {
-        const { cibo, bere, snack, extra1, extra2, extra3 } = separaComanda(c.piatti || []);
+        const { cibo, bere, snack, extra1, extra2, extra3 } = separaComanda(piattiArray(c.piatti));
         
         repartiConfig.forEach(r => {
             let hasItems = false;
@@ -6830,6 +7051,7 @@ function modificaComanda(id, comanda) {
     // Crea l'overlay per il modale della modifica comanda
     const overlayEdit = document.createElement("div");
     overlayEdit.className = "modal-overlay";
+    overlayEdit.dataset.invioNonConferma = "true"; // PAR-88: qui si salva solo col pulsante
     overlayEdit.style.zIndex = "9999"; // Sotto al modale delle varianti, ma sopra al resto
 
     const divAdmin = document.createElement("div");
@@ -6843,11 +7065,17 @@ function modificaComanda(id, comanda) {
 
     // Copia locale della comanda (modifiche rimangono locali finché non salvi)
     let comandaTemp = JSON.parse(JSON.stringify(comanda));
+    comandaTemp.piatti = piattiArray(comandaTemp.piatti); // BUG-78
 
     // Tracker del magazzino (per ripristino se clicchi Annulla)
     const reserved = {}; 
+    const restituiti = {}; // BUG-08: ingredienti già presenti nella comanda e restituiti al magazzino con − o X
     function addReserved(id, qty) { reserved[id] = (reserved[id] || 0) + qty; }
-    function subReserved(id, qty) { reserved[id] = Math.max(0, (reserved[id] || 0) - qty); }
+    function subReserved(id, qty) {
+        const prima = reserved[id] || 0;
+        if (qty > prima) restituiti[id] = (restituiti[id] || 0) + (qty - prima);
+        reserved[id] = Math.max(0, prima - qty);
+    }
 
     // HEADER
     const header = document.createElement("h3");
@@ -6891,10 +7119,10 @@ function modificaComanda(id, comanda) {
                     infoText = `<b>${p.quantita}x ${p.nome}</b> ` +
                         `<span style="text-decoration: line-through; color:red;">€${prezzoPiattoAttuale.toFixed(2)}</span> ` +
                         `<span style="color:red;">€${(calcolaPrezzoConSconto(p)/p.quantita).toFixed(2)}</span>`;
-                } else if (p.sconto.tipo === "x_paga_y") {
-                    infoText = `<b>${p.quantita}x ${p.nome}</b> (€${(calcolaPrezzoConSconto(p)/p.quantita).toFixed(2)})`;
                 } else {
-                    infoText = `<b>${p.quantita}x ${p.nome}</b> (€${prezzoPiattoAttuale.toFixed(2)})`;
+                    // BUG-113 (ADC-18): anche "Prendi X a prezzo fisso" mostra il prezzo scontato (prima il prezzo pieno);
+                    // X paga Y / prezzo fisso calcolati su tutta la comanda come nel totale
+                    infoText = `<b>${p.quantita}x ${p.nome}</b> (€${(calcolaPrezzoConSconto(p, comandaTemp.piatti)/p.quantita).toFixed(2)})`;
                 }
             } else {
                 infoText = `<b>${p.quantita}x ${p.nome}</b> (€${prezzoPiattoAttuale.toFixed(2)})`;
@@ -7005,7 +7233,7 @@ function modificaComanda(id, comanda) {
             r.appendChild(controls);
             listaPiatti.appendChild(r);
 
-            totale += calcolaPrezzoConSconto(p);
+            totale += calcolaPrezzoConSconto(p, comandaTemp.piatti);
         });
 
         totDiv.innerHTML = `<b>Totale: €${totale.toFixed(2)}</b>`;
@@ -7135,10 +7363,22 @@ function modificaComanda(id, comanda) {
                     b.disabled = true; b.style.opacity = 0.5;
                 } else {
                     const check = verificaDisponibilitaMenuItem(mp, ingData, 1);
+                    let motivoDiv = b.querySelector(".motivo-indisponibile");
                     if (!check.available) {
                         b.disabled = true; b.style.opacity = 0.6;
+                        // BUG-111 (ADC-11): il motivo veniva calcolato ma non mostrato
+                        if (!motivoDiv) {
+                            motivoDiv = document.createElement("span");
+                            motivoDiv.className = "motivo-indisponibile";
+                            motivoDiv.style.cssText = "display:block; font-size:0.75em; color:#d32f2f; font-weight:bold;";
+                            b.appendChild(motivoDiv);
+                        }
+                        motivoDiv.textContent = check.reason || "non disponibile";
+                        b.title = check.reason || "";
                     } else {
                         b.disabled = false; b.style.opacity = 1;
+                        if (motivoDiv) motivoDiv.remove();
+                        b.title = "";
                     }
                 }
             }
@@ -7158,6 +7398,7 @@ function modificaComanda(id, comanda) {
     btnAnnulla.onclick = async () => {
         try {
             if (Object.keys(reserved).length > 0) { await applicaIncrementiIngredienti(reserved); }
+            if (Object.keys(restituiti).length > 0) { await applicaDecrementiIngredienti({ byId: restituiti, byName: {} }); }
         } catch (e) {}
         overlayEdit.remove();
     };
@@ -7172,23 +7413,46 @@ function modificaComanda(id, comanda) {
                 await db.ref("comande/" + id).remove();
                 logAttivita(`Ha svuotato e quindi eliminato la comanda #${comanda.numero}`);
             } else {
-                const ciboNuovo = comandaTemp.piatti.some(p => p.categoria !== "bevande" && !p.categoria.toLowerCase().includes("snack"));
-                const bereNuovo = comandaTemp.piatti.some(p => p.categoria === "bevande");
-                const snackNuovo = comandaTemp.piatti.some(p => (p.categoria && (p.categoria.toLowerCase().includes("snack") || p.categoria.toLowerCase().includes("fritti"))) || (p.tipo && p.tipo.toLowerCase() === "snack"));
-                const extra1Nuovo = comandaTemp.piatti.some(p => p.categoria === "extra1" || p.tipo === "extra1");
-                const extra2Nuovo = comandaTemp.piatti.some(p => p.categoria === "extra2" || p.tipo === "extra2");
-                const extra3Nuovo = comandaTemp.piatti.some(p => p.categoria === "extra3" || p.tipo === "extra3");
+                // BUG-09: si usa lo stesso instradamento dei monitor (separaComanda) e si confrontano i piatti
+                // di ogni reparto prima/dopo: torna "da fare" SOLO il reparto che ha piatti nuovi o cambiati.
+                const firmaReparto = arr => JSON.stringify((arr || []).map(p => [
+                    p.nome, p.quantita || 1, p.isMainHere !== false,
+                    (p.varianti || []).filter(Boolean).map(v => v.tipo + ":" + v.nome).sort(),
+                    (p.contorniScelti || []).filter(Boolean).map(cc => cc.nome + ":" + (cc.varianti || []).filter(Boolean).map(v => v.tipo + v.nome).join(","))
+                ]).sort());
+                const piattiPrimaArr = Array.isArray(comanda.piatti) ? comanda.piatti : Object.values(comanda.piatti || {});
+                const repPrima = separaComanda(piattiPrimaArr);
+                const repDopo = separaComanda(comandaTemp.piatti);
+                const repartiStato = [["cibo", "statoCucina", "cucina"], ["bere", "statoBere", "bere"], ["snack", "statoSnack", "snack"],
+                                      ["extra1", "statoExtra1", "extra1"], ["extra2", "statoExtra2", "extra2"], ["extra3", "statoExtra3", "extra3"]];
 
-                const updateData = {
-                    piatti: comandaTemp.piatti,
-                    statoCucina: ciboNuovo ? "da fare" : "completato",
-                    statoBere: bereNuovo ? "da fare" : "completato"
-                };
-                
-                if (snackNuovo) updateData.statoSnack = "da fare"; else updateData.statoSnack = null;
-                if (extra1Nuovo) updateData.statoExtra1 = "da fare"; else updateData.statoExtra1 = null;
-                if (extra2Nuovo) updateData.statoExtra2 = "da fare"; else updateData.statoExtra2 = null;
-                if (extra3Nuovo) updateData.statoExtra3 = "da fare"; else updateData.statoExtra3 = null;
+                const updateData = { piatti: comandaTemp.piatti };
+                const repartiPresenti = {};
+                repartiStato.forEach(([chiave, statoKey, rep]) => {
+                    repartiPresenti[chiave] = repDopo[chiave].length > 0;
+                    if (!repartiPresenti[chiave]) {
+                        updateData[statoKey] = (statoKey === "statoCucina" || statoKey === "statoBere") ? "completato" : null;
+                    } else if (!comanda[statoKey] || firmaReparto(repPrima[chiave]) !== firmaReparto(repDopo[chiave])) {
+                        updateData[statoKey] = "da fare";
+                        updateData["spunte/" + statoKey] = null;
+                        updateData["timestampFine_" + rep] = null;
+                    }
+                });
+                updateData.repartiCoinvolti = repartiStato.filter(([chiave]) => repartiPresenti[chiave]).map(([, , rep]) => rep); // BUG-45
+                const snackNuovo = repartiPresenti.snack, extra1Nuovo = repartiPresenti.extra1,
+                      extra2Nuovo = repartiPresenti.extra2, extra3Nuovo = repartiPresenti.extra3;
+
+                // Totale aggiornato (sconti del piatto, X paga Y su tutta la comanda, sconto globale)
+                let totBaseMod = comandaTemp.piatti.reduce((s, p) => s + (calcolaPrezzoConSconto(p, comandaTemp.piatti) || 0), 0);
+                let totMod = totBaseMod;
+                const sgMod = comanda.scontoGlobale;
+                if (sgMod) {
+                    if (sgMod.tipo === "gratis") totMod = 0;
+                    else if (sgMod.tipo === "percentuale") totMod = totBaseMod - totBaseMod * sgMod.valore / 100;
+                    else if (sgMod.tipo === "fisso") totMod = totBaseMod - sgMod.valore;
+                    if (totMod < 0) totMod = 0;
+                }
+                updateData.totale = Math.round(totMod * 100) / 100;
 
                 await db.ref("comande/" + id).update(updateData);
                 
@@ -7477,6 +7741,17 @@ async function caricaComandePerRuolo(daFareDiv, storicoDiv, ruolo) {
     db.ref("comande").on("value", snap => {
         const tutteComande = snap.val() || {};
 
+        // BUG-107 (ANN-05): comanda annullata dalla cassa mentre questo reparto la doveva preparare → avviso
+        window.__annullateViste = window.__annullateViste || new Set();
+        const statoAnnullo = "stato" + ruoloEffettivo.charAt(0).toUpperCase() + ruoloEffettivo.slice(1);
+        Object.entries(tutteComande).forEach(([idAnn, cAnn]) => {
+            if (cAnn && cAnn.annullataDallaCassa && !window.__annullateViste.has(idAnn) &&
+                (cAnn[statoAnnullo] === "da fare" || cAnn[statoAnnullo] === "in elaborazione")) {
+                window.__annullateViste.add(idAnn);
+                notify(`🚫 La comanda #${cAnn.numero} è stata ANNULLATA dalla cassa: non prepararla.`, "error");
+            }
+        });
+
         // 🔹 Determina container usando ruoloEffettivo
        // Aggiungi una mappa dinamica o una serie di condizioni inclusivi di extra
         const containerMap = {
@@ -7510,7 +7785,7 @@ async function caricaComandePerRuolo(daFareDiv, storicoDiv, ruolo) {
                             (ruolo === "cucina" ? "statoCucina" : 
                             (ruolo === "bere" ? "statoBere" : "statoSnack"));
             // 🔹 Se la comanda non contiene piatti per questo ruolo, salta
-            const { cibo, bere, snack, extra1, extra2, extra3 } = separaComanda(c.piatti || []);
+            const { cibo, bere, snack, extra1, extra2, extra3 } = separaComanda(piattiArray(c.piatti));
 			
 			if (ruoloEffettivo === "cucina" && cibo.length === 0) return;
 			if (ruoloEffettivo === "bere" && bere.length === 0) return;
@@ -7566,7 +7841,7 @@ async function caricaComandePerRuolo(daFareDiv, storicoDiv, ruolo) {
             d.dataset.numero = (c.numero + (c.lettera || "")).toUpperCase();
 			d.dataset.tavolo = c.tavolo ? c.tavolo.toString().toLowerCase() : "";
             d.dataset.orario = c.orario || "";
-            d.dataset.prodotti = (c.piatti || []).map(p => p.nome).join(" ").toLowerCase();
+            d.dataset.prodotti = piattiArray(c.piatti).map(p => p.nome).join(" ").toLowerCase();
 
             // 🔹 Div principale
             const mainDiv = document.createElement("div");
@@ -7596,7 +7871,11 @@ async function caricaComandePerRuolo(daFareDiv, storicoDiv, ruolo) {
             if(items.length === 0) {
                 listaDiv.innerText = "—";
             } else {
+                const occorrenzeVoce = {}; // BUG-13: righe identiche (stesso nome e quantità) hanno chiavi diverse
                 items.forEach(i => {
+                    const baseVoce = `${i.nome}-${i.quantita}`;
+                    occorrenzeVoce[baseVoce] = (occorrenzeVoce[baseVoce] || 0) + 1;
+                    const suffissoVoce = occorrenzeVoce[baseVoce] > 1 ? `-${occorrenzeVoce[baseVoce]}` : "";
                     const pContainer = document.createElement("div");
                     pContainer.style.marginBottom = "8px"; // Distanzia un po' le portate
                     
@@ -7668,14 +7947,19 @@ async function caricaComandePerRuolo(daFareDiv, storicoDiv, ruolo) {
                             if (!window.tickState) window.tickState = {};
                             if (!window.tickState[comandaId]) window.tickState[comandaId] = {};
                             // Usiamo il nome originale come chiave per non far saltare le spunte salvate
-                            const voceKey = `${i.nome}-${i.quantita}-main`;
+                            const voceKey = `${i.nome}-${i.quantita}-main${suffissoVoce}`;
                             if (window.tickState[comandaId][voceKey] === undefined) window.tickState[comandaId][voceKey] = false;
-                            
-                            box.checked = window.tickState[comandaId][voceKey];
+                            // BUG-12: le spunte stanno anche nel database (comande/<id>/spunte/<reparto>/<voce>)
+                            const spuntaDbKey = voceKey.replace(/[.#$\[\]\/]/g, "_");
+                            const spuntaDb = c.spunte && c.spunte[statoKey] ? c.spunte[statoKey][spuntaDbKey] : undefined;
+
+                            box.checked = spuntaDb !== undefined ? spuntaDb === true : window.tickState[comandaId][voceKey];
+                            window.tickState[comandaId][voceKey] = box.checked;
                             box.disabled = isDisabled;
 
                            box.addEventListener("change", () => {
                                 window.tickState[comandaId][voceKey] = box.checked;
+                                db.ref(`comande/${comandaId}/spunte/${statoKey}/${spuntaDbKey}`).set(box.checked ? true : null).catch(() => {});
                                 const checkboxes = d.querySelectorAll(".tickItem");
                                 if (bComp) bComp.disabled = ![...checkboxes].every(cb => cb.checked);
                                 
@@ -7709,10 +7993,10 @@ async function caricaComandePerRuolo(daFareDiv, storicoDiv, ruolo) {
                         textDiv.style.flexDirection = "column";
 
                         // 🔥 Usiamo nomePulito al posto di i.nome
-                        textDiv.innerHTML = `<span> ${i.quantita}x ${nomePulito}</span>${variantiHtml}`;
+                        textDiv.innerHTML = `<span> ${i.quantita}x ${escapeHtml(nomePulito)}</span>${variantiHtml}`;
 
                         if (i.note && i.note.trim() !== "") {
-                            textDiv.innerHTML += `<div style="margin-top:2px;"><small style="color:#d9534f; margin-left:10px;">📝 Note: ${i.note}</small></div>`;
+                            textDiv.innerHTML += `<div style="margin-top:2px;"><small style="color:#d9534f; margin-left:10px;">📝 Note: ${escapeHtml(i.note)}</small></div>`;
                         }
 
                         mainDiv.appendChild(textDiv);
@@ -7794,14 +8078,18 @@ async function caricaComandePerRuolo(daFareDiv, storicoDiv, ruolo) {
                                 if (!window.tickState) window.tickState = {};
                                 if (!window.tickState[comandaId]) window.tickState[comandaId] = {};
                                 // Usiamo il nome originale come chiave per non far "dimenticare" le spunte salvate
-                                const cVoceKey = `${contorno.nome}-${cIdx}-cont`; 
+                                const cVoceKey = `${contorno.nome}-${cIdx}-cont-${i.nome}${suffissoVoce}`;
                                 if (window.tickState[comandaId][cVoceKey] === undefined) window.tickState[comandaId][cVoceKey] = false;
-                                
-                                cBox.checked = window.tickState[comandaId][cVoceKey];
+                                const cSpuntaDbKey = cVoceKey.replace(/[.#$\[\]\/]/g, "_");
+                                const cSpuntaDb = c.spunte && c.spunte[statoKey] ? c.spunte[statoKey][cSpuntaDbKey] : undefined;
+
+                                cBox.checked = cSpuntaDb !== undefined ? cSpuntaDb === true : window.tickState[comandaId][cVoceKey];
+                                window.tickState[comandaId][cVoceKey] = cBox.checked;
                                 cBox.disabled = isDisabled;
 
                                 cBox.addEventListener("change", () => {
                                     window.tickState[comandaId][cVoceKey] = cBox.checked;
+                                    db.ref(`comande/${comandaId}/spunte/${statoKey}/${cSpuntaDbKey}`).set(cBox.checked ? true : null).catch(() => {});
                                     const checkboxes = d.querySelectorAll(".tickItem");
                                     if (bComp) bComp.disabled = ![...checkboxes].every(cb => cb.checked);
 
@@ -7909,7 +8197,7 @@ async function caricaComandePerRuolo(daFareDiv, storicoDiv, ruolo) {
 
             if (c.note && c.noteDestinazioni && c.noteDestinazioni.includes(ruolo)) {
                 const noteDiv = document.createElement("div");
-                noteDiv.innerHTML = `<i>Note: ${c.note}</i>`;
+                noteDiv.innerHTML = `<i>Note: ${escapeHtml(c.note)}</i>`;
                 noteDiv.style.color = "#555";
                 noteDiv.style.margin = "4px 0 0 2cm";
                 d.appendChild(noteDiv);
@@ -7926,18 +8214,18 @@ async function caricaComandePerRuolo(daFareDiv, storicoDiv, ruolo) {
 
             // 🔹 Nuova comanda lampeggio + suono + notifica
             if (c[statoKey] === "da fare") {
-                d.classList.add("newOrder", "blink");
-                setTimeout(() => d.classList.remove("blink"), 3000);
+                d.classList.add("newOrder");
 
-            let storageKey =
-                ruoloEffettivo === "cucina" ? "comandeNotificateCucina" :
-                ruoloEffettivo === "bere"   ? "comandeNotificateBere" :
-                                            "comandeNotificateSnack";
+            // BUG-39: una chiave per reparto (prima Extra 1/2/3 usavano quella dello Snack)
+            let storageKey = "comandeNotificate" + ruoloEffettivo.charAt(0).toUpperCase() + ruoloEffettivo.slice(1);
 
             let setNotifiche = window[storageKey] || new Set(JSON.parse(localStorage.getItem(storageKey) || "[]"));
+            window.__blinkFino = window.__blinkFino || {};
 
             // Se nuova comanda per quel ruolo → notifica separata
             if (!setNotifiche.has(id)) {
+                // N2: il lampeggio parte solo all'arrivo (prima ripartiva su TUTTE le "da fare" a ogni aggiornamento)
+                window.__blinkFino[id + statoKey] = Date.now() + 3000;
                 playDing();
 
                 let titolo =
@@ -7952,12 +8240,15 @@ async function caricaComandePerRuolo(daFareDiv, storicoDiv, ruolo) {
                 window[storageKey] = setNotifiche;
             }
 
+            const blinkFino = window.__blinkFino[id + statoKey];
+            if (blinkFino && blinkFino > Date.now()) {
+                d.classList.add("blink");
+                setTimeout(() => d.classList.remove("blink"), blinkFino - Date.now());
+            }
+
             } else {
                 d.classList.remove("newOrder", "blink");
-                    let storageKey =
-                        ruoloEffettivo === "cucina" ? "comandeNotificateCucina" :
-                        ruoloEffettivo === "bere"   ? "comandeNotificateBere" :
-                                                    "comandeNotificateSnack";
+                    let storageKey = "comandeNotificate" + ruoloEffettivo.charAt(0).toUpperCase() + ruoloEffettivo.slice(1);
 
                     let setNotifiche = window[storageKey] || new Set(JSON.parse(localStorage.getItem(storageKey) || "[]"));
 
@@ -7996,8 +8287,7 @@ async function caricaComandePerRuolo(daFareDiv, storicoDiv, ruolo) {
 		// --- 1. FIX CONTATORE ---
         // Calcola quanti elementi ci sono attualmente nel container "da fare"
         const countDaFare = daFareContainer.querySelectorAll('.order').length;
-        const counterSpanId = ruoloEffettivo === "cucina" ? "conteggioCucina" :
-                              ruoloEffettivo === "bere"   ? "conteggioBere" : "conteggioSnack";
+        const counterSpanId = "conteggio" + ruoloEffettivo.charAt(0).toUpperCase() + ruoloEffettivo.slice(1); // BUG-39: anche conteggioExtra1/2/3
         const counterSpan = document.getElementById(counterSpanId);
         if (counterSpan) counterSpan.innerText = countDaFare;
 
@@ -8184,7 +8474,19 @@ window.eliminaScontoGlobale = function(id) {
     });
 };
 // 3. Render lista in Admin e Bottoni in Cassa
-db.ref("scontiGlobali").on("value", snap => {
+// BUG-91: le regole permettono di leggere scontiGlobali solo da autenticati. L'ascolto partiva al caricamento della
+// pagina (prima del login): Firebase lo rifiutava e lo chiudeva, e dopo il login i bottoni degli sconti non comparivano.
+let ascoltoScontiGlobali = false;
+auth.onAuthStateChanged(user => {
+    if (user && !ascoltoScontiGlobali) {
+        ascoltoScontiGlobali = true;
+        db.ref("scontiGlobali").on("value", renderScontiGlobali, () => { ascoltoScontiGlobali = false; });
+    } else if (!user && ascoltoScontiGlobali) {
+        db.ref("scontiGlobali").off("value", renderScontiGlobali);
+        ascoltoScontiGlobali = false;
+    }
+});
+function renderScontiGlobali(snap) {
     const divAdmin = document.getElementById("listaScontiGlobaliAdmin");
     const divCassa = document.getElementById("pulsantiScontiGlobali");
     const containerCassa = document.getElementById("scontiGlobaliCassaContainer");
@@ -8228,7 +8530,7 @@ db.ref("scontiGlobali").on("value", snap => {
             divCassa.appendChild(btn);
         }
     }
-});
+}
 
 // 4. Azione click su un bottone sconto in cassa
 window.applicaScontoGlobaleCassa = function(id, sconto) {
@@ -8296,6 +8598,8 @@ async function caricaIngredientiPerRuolo(ruolo) {
 
         // 🔹 CERVELLO CONDIVISO: Trova TUTTI gli ingredienti usati dai piatti assegnati a questo ruolo
         const ingredientiUsati = new Set();
+        // BUG-102 (REP-19): sui monitor window.menuData non veniva mai caricato
+        if (!window.menuData) { try { window.menuData = (await db.ref("menu").once("value")).val() || {}; } catch (e) {} }
         if (window.menuData) {
             Object.values(window.menuData).forEach(piatto => {
                 let catPiatto = (piatto.categoria || "cibi").toLowerCase().trim();
@@ -8423,13 +8727,13 @@ async function caricaIngredientiPerRuolo(ruolo) {
                 const btnDisp = document.createElement("button");
                 btnDisp.innerText = "Disponibile";
                 btnDisp.onclick = async () => {
-                    await db.ref(`ingredienti/${ing.id}`).update({ rimanente: null, disponibile: true });
+                    await db.ref(`ingredienti/${ing.id}`).update({ rimanente: ing.rimanentePrecedente > 0 ? ing.rimanentePrecedente : null, disponibile: true, rimanentePrecedente: null }); // BUG-31
                 };
 
                 const btnEs = document.createElement("button");
                 btnEs.innerText = "Esaurito";
                 btnEs.onclick = async () => {
-                    await db.ref(`ingredienti/${ing.id}`).update({ rimanente: 0, disponibile: false });
+                    await db.ref(`ingredienti/${ing.id}`).update({ rimanente: 0, disponibile: false, rimanentePrecedente: ing.rimanente > 0 ? ing.rimanente : (ing.rimanentePrecedente || null) });
                 };
 
                 // Assembliamo i pezzi!
@@ -8525,7 +8829,7 @@ window.caricaGamification = async function() {
             let haBirra = false;
             
             if (c.piatti) {
-                c.piatti.forEach(p => {
+                piattiArray(c.piatti).forEach(p => {
                      let pPrezzo = (p.prezzo || 0) + (p.extraPrezzo || 0);
                      let q = p.quantita || 1;
                      totaleOrdine += pPrezzo * q;
@@ -8560,7 +8864,7 @@ window.caricaGamification = async function() {
                 statsCassieri[uid].incasso += totaleOrdine;
                 
                 if (c.piatti) {
-                    c.piatti.forEach(p => {
+                    piattiArray(c.piatti).forEach(p => {
                         let q = p.quantita || 1;
                         statsCassieri[uid].piattiTotali += q;
                         const n = (p.nome || "").toLowerCase();
@@ -8860,17 +9164,9 @@ async function caricaUtenti(){
     if (extra2Attivo) categorie.push("extra2");
     if (extra3Attivo) categorie.push("extra3");
 
-    // Migra in automatico verso "Cucina" gli utenti dei reparti disabilitati
-    db.ref("utenti").once("value").then(snapshot => {
-        snapshot.forEach(snap => {
-            const u = snap.val();
-            if (!u) return;
-            if (u.ruolo === "snack" && !snackAttivo) db.ref("utenti/" + snap.key).update({ ruolo: "cucina" });
-            if (u.ruolo === "extra1" && !extra1Attivo) db.ref("utenti/" + snap.key).update({ ruolo: "cucina" });
-            if (u.ruolo === "extra2" && !extra2Attivo) db.ref("utenti/" + snap.key).update({ ruolo: "cucina" });
-            if (u.ruolo === "extra3" && !extra3Attivo) db.ref("utenti/" + snap.key).update({ ruolo: "cucina" });
-        });
-    });
+    // UTE-07 / BUG-21: gli utenti dei reparti spenti NON vengono più spostati in Cucina nel database.
+    // Mantengono il loro ruolo: al login lavorano sul monitor del reparto che riceve i loro piatti
+    // (vedi mostraSchermata) e quando il reparto viene riacceso tornano automaticamente al loro monitor.
 
     const categorieDiv = {};
 
@@ -8927,6 +9223,14 @@ async function caricaUtenti(){
     db.ref("utenti").on("value", snap => {
         attesaList.innerHTML = "";
         categorie.forEach(cat => { categorieDiv[cat].innerHTML = ""; });
+        // Rimuove le sezioni "reparto spento" create al giro precedente (vengono ricreate se servono)
+        Object.keys(categorieDiv).forEach(k => {
+            if (!categorie.includes(k)) {
+                const el = document.getElementById("cat_" + k);
+                if (el) el.remove();
+                delete categorieDiv[k];
+            }
+        });
 		// AGGIUNGI QUESTO BLOCCO:
         if (!snap.exists() || snap.numChildren() === 1) { // === 1 per ignorare l'admin predefinito
              div.innerHTML = "<div style='text-align:center; padding: 30px; color: #777; font-style: italic; font-size: 1.1em;'>Sei l'unico sopravvissuto... o forse devi ancora invitare il resto della squadra! 🕵️‍♂️</div>";
@@ -8996,15 +9300,20 @@ async function caricaUtenti(){
             if (extra2Attivo) ruoliBase.push("extra2");
             if (extra3Attivo) ruoliBase.push("extra3");
 
+            // Il ruolo attuale di un utente di un reparto spento resta nel menu (con l'indicazione "spento")
+            const repartoSpento = ["snack", "extra1", "extra2", "extra3"].includes(u.ruolo) && !ruoliBase.includes(u.ruolo);
+            if (repartoSpento) ruoliBase.push(u.ruolo);
+
             ruoliBase.forEach(r => {
                 const opt = document.createElement("option");
                 opt.value = r;
-                
+
                 let labelRuolo = r === "--" ? "--" : r.charAt(0).toUpperCase() + r.slice(1);
                 if (r === "extra1") labelRuolo = window.nomiRepartiExtra?.extra1 || "Extra 1";
                 if (r === "extra2") labelRuolo = window.nomiRepartiExtra?.extra2 || "Extra 2";
                 if (r === "extra3") labelRuolo = window.nomiRepartiExtra?.extra3 || "Extra 3";
-                
+                if (repartoSpento && r === u.ruolo) labelRuolo += " (spento)";
+
                 opt.innerText = labelRuolo;
                 selectRole.appendChild(opt);
             });
@@ -9133,7 +9442,22 @@ async function caricaUtenti(){
                 attesaList.appendChild(d);
             } else {
                 const role = u.ruolo || "utente";
-                if(categorie.includes(role)){
+                // Utenti di un reparto spento: sezione dedicata invece di finire in fondo alla lista
+                if (!categorie.includes(role) && ["snack", "extra1", "extra2", "extra3"].includes(role) && !categorieDiv[role]) {
+                    const catDiv = document.createElement("div");
+                    catDiv.id = "cat_" + role;
+                    const h = document.createElement("h3");
+                    const nomeRep = role === "snack" ? "Snack" : (window.nomiRepartiExtra?.[role] || ("Extra " + role.replace("extra", "")));
+                    h.innerText = nomeRep + " (reparto spento)";
+                    h.style.color = "#888";
+                    catDiv.appendChild(h);
+                    const listDiv = document.createElement("div");
+                    listDiv.id = "cat_list_" + role;
+                    catDiv.appendChild(listDiv);
+                    div.appendChild(catDiv);
+                    categorieDiv[role] = listDiv;
+                }
+                if(categorieDiv[role]){
                     categorieDiv[role].appendChild(d);
                 } else {
                     div.appendChild(d);
@@ -9290,7 +9614,7 @@ document.addEventListener("DOMContentLoaded", () => {
             const checkboxSelezionati = document.querySelectorAll(".combo-dish-cb-new:checked");
             const piattiComboAmmessi = Array.from(checkboxSelezionati).map(cb => cb.value);
 	
-	        if (!nome || isNaN(prezzo)) {
+	        if (!nome || isNaN(prezzo) || prezzo < 0) { // BUG-35
 	            notify("Inserisci nome e prezzo validi!", "warn");
 	            return;
 	        }
@@ -9306,11 +9630,14 @@ document.addEventListener("DOMContentLoaded", () => {
 
             try {
                 // 🔥 RECUPERO TAG ALLERGENI PER IL NUOVO PIATTO
+                // BUG-34: in index.html esistono già caselle nascoste con gli stessi id: getElementById prendeva quelle.
+                // Si usa l'ultima casella con quell'id, cioè quella del popup aperto (aggiunto in fondo alla pagina).
+                const tagSpuntato = idTag => { const els = document.querySelectorAll("#" + idTag); return els.length ? els[els.length - 1].checked : false; };
                 const newTags = {
-                    sg: document.getElementById('piattoSG') ? document.getElementById('piattoSG').checked : false,
-                    sl: document.getElementById('piattoSL') ? document.getElementById('piattoSL').checked : false,
-                    v: document.getElementById('piattoV') ? document.getElementById('piattoV').checked : false,
-                    vg: document.getElementById('piattoVG') ? document.getElementById('piattoVG').checked : false
+                    sg: tagSpuntato('piattoSG'),
+                    sl: tagSpuntato('piattoSL'),
+                    v: tagSpuntato('piattoV'),
+                    vg: tagSpuntato('piattoVG')
                 };
 
                 await db.ref("menu").push({ 
@@ -9368,9 +9695,18 @@ function caricaMenuAdmin(){
 
         for(let id in data){
             const piatto = data[id];
-            if (!piatto || !piatto.categoria) continue;
-            if(!categorie[piatto.categoria]) categorie[piatto.categoria] = [];
-            categorie[piatto.categoria].push({id, ...piatto});
+            if (!piatto) continue;
+            // BUG-97 (REP-13): prima i piatti con categoria "risto", "griglia" (nome del reparto), "fritti", "dolci"…
+            // erano venduti in Cassa ma in Admin > Menu non comparivano da nessuna parte (quindi non modificabili)
+            let catPiatto = (piatto.categoria || "cibi").toLowerCase().trim();
+            const nomeExtra = n => (window.nomiRepartiExtra?.[n] || "").toLowerCase().trim();
+            if (catPiatto === "cibo") catPiatto = "cibi";
+            else if (catPiatto === "risto" || (nomeExtra("extra1") && catPiatto === nomeExtra("extra1"))) catPiatto = "extra1";
+            else if (nomeExtra("extra2") && catPiatto === nomeExtra("extra2")) catPiatto = "extra2";
+            else if (nomeExtra("extra3") && catPiatto === nomeExtra("extra3")) catPiatto = "extra3";
+            else if (catPiatto.includes("fritti")) catPiatto = "snack";
+            else if (!categorie[catPiatto]) catPiatto = "cibi"; // come in Cassa: le categorie sconosciute vanno in Cucina
+            categorie[catPiatto].push({id, ...piatto});
         }
 
         for(const cat of ["cibi","bevande","snack", "extra1", "extra2", "extra3"]){
@@ -9600,7 +9936,7 @@ function modificaPiattoMenu(menuId, piatto) {
     if (piatto.isCombo) {
         document.getElementById("editPiattoIsCombo").checked = true;
         document.getElementById("comboSettingsEdit").style.display = "block";
-        document.getElementById("editPiattoMaxContorniGratis").value = piatto.maxContorniGratis || 1;
+        document.getElementById("editPiattoMaxContorniGratis").value = piatto.maxContorniGratis ?? 1; // BUG-35: 0 è un valore valido
     }
     
     // Genera la lista dei piatti nel modale di modifica
@@ -9654,7 +9990,7 @@ function modificaPiattoMenu(menuId, piatto) {
         const editCheckboxes = document.querySelectorAll(".combo-dish-cb-edit:checked");
         const newPiattiComboAmmessi = Array.from(editCheckboxes).map(cb => cb.value);
 
-        if (!newName || isNaN(newPrezzo)) {
+        if (!newName || isNaN(newPrezzo) || newPrezzo < 0) { // BUG-35
             notify("Nome e prezzo validi sono obbligatori.", "warn");
             return;
         }
@@ -9722,6 +10058,8 @@ db.ref("impostazioni/nomiRepartiExtra").on("value", snap => {
     aggiornaUIExtra('extra1', window.nomiRepartiExtra.extra1);
     aggiornaUIExtra('extra2', window.nomiRepartiExtra.extra2);
     aggiornaUIExtra('extra3', window.nomiRepartiExtra.extra3);
+    // BUG-92 (UTE-08): il nome nuovo deve comparire anche nei menu Ruolo (prima si aggiornavano solo le righe utenti)
+    if (typeof aggiornaSelectRuoliDinamici === "function") aggiornaSelectRuoliDinamici();
 });
 
 // Funzione interna per sbloccare/bloccare i bottoni in base alla presenza del nome
@@ -9790,7 +10128,7 @@ window.modificaNomeExtra = function(ruolo) {
                 return;
             }
             // Forza lo spegnimento del reparto sul DB
-            await db.ref(`impostazioni/${ruolo}`).set(false); 
+            await db.ref(`impostazioni/${ruolo}Abilitato`).set(false); // BUG-36: prima scriveva impostazioni/extraN
         }
         
         // Salva il nuovo nome sul DB
@@ -9866,9 +10204,10 @@ function analizzaComande(comandeObj, fondoCassaTot) {
         let totaleComandaBase = 0;
         let piattiTemp = [];
 
-        (c.piatti || []).forEach(p => {
+        const piattiComanda = Array.isArray(c.piatti) ? c.piatti : Object.values(c.piatti || {}); // N12: vecchi backup con piatti come oggetto
+        piattiComanda.forEach(p => {
             const q = Number(p.quantita || 0);
-            const prezzoTot = calcolaPrezzoConSconto(p); // sconto singolo (del piatto) già applicato
+            const prezzoTot = calcolaPrezzoConSconto(p, piattiComanda); // sconto singolo (del piatto) già applicato, X paga Y su tutta la comanda (BUG-14)
             totaleComandaBase += prezzoTot;
             piattiTemp.push({ p, q, prezzoTot });
         });
@@ -9907,18 +10246,25 @@ function analizzaComande(comandeObj, fondoCassaTot) {
             piattiMap[p.nome].quantita += q;
             piattiMap[p.nome].incasso += prezzoEffettivo; // <-- FIX: Ora usa il prezzo decurtato!
 
-            // Calcolo ingredienti base (per la tabella Ingredienti x Utilizzo)
+            // BUG-49: ingredienti realmente usati = base - "senza" + aggiunte (stessa logica dello scalo magazzino)
+            getIngredientiEffettivi(p).forEach(ing => {
+                const nomeIng = ing.nome || ing.id;
+                ingrMap[nomeIng] = (ingrMap[nomeIng] || 0) + (Number(ing.qty) || 1) * q;
+            });
+            // Anche l'incasso per ingrediente assorbe lo sconto globale
             (p.ingredienti || []).forEach(ing => {
-                const qty = (Number(ing.qtyPerUnit) || 1) * q;
-                ingrMap[ing.nome] = (ingrMap[ing.nome] || 0) + qty;
-                // Anche l'incasso per ingrediente assorbe lo sconto globale
                 incassiIngredienti[ing.nome] = (incassiIngredienti[ing.nome] || 0) + prezzoEffettivo;
             });
-
-            // Aggiungiamo al conteggio ingredienti anche le "Aggiunte"
-            (p.varianti || []).filter(v => v.tipo === "aggiunta").forEach(v => {
-                const qty = (Number(v.qty) || 1) * q;
-                ingrMap[v.nome] = (ingrMap[v.nome] || 0) + qty;
+            // BUG-49: i contorni dei combo contano come piatti preparati (incasso già nel piatto principale) e consumano ingredienti
+            (p.contorniScelti || []).forEach(cont => {
+                if (!cont || !cont.nome) return;
+                if (!piattiMap[cont.nome]) piattiMap[cont.nome] = { quantita: 0, incasso: 0 };
+                piattiMap[cont.nome].quantita += q;
+                const baseCont = (window.menuData && cont.id && window.menuData[cont.id]) ? window.menuData[cont.id].ingredienti : cont.ingredienti;
+                getIngredientiEffettivi({ ingredienti: baseCont || [], varianti: cont.varianti || [] }).forEach(ing => {
+                    const nomeIng = ing.nome || ing.id;
+                    ingrMap[nomeIng] = (ingrMap[nomeIng] || 0) + (Number(ing.qty) || 1) * q;
+                });
             });
         });
 
@@ -9942,7 +10288,7 @@ function analizzaComande(comandeObj, fondoCassaTot) {
             numero: c.numero,
             lettera: c.lettera,
             totale: totaleComandaScontata,
-            piatti: (c.piatti || []).map(p => p.quantita + "x " + p.nome).join(", "),
+            piatti: piattiComanda.map(p => p.quantita + "x " + p.nome).join(", "),
             data: c.data || c.ora || c.timestamp || "", // <-- FIX: recupera la data corretta
             isPreordine: comandaEPreordine
         });
@@ -10145,6 +10491,13 @@ async function caricaStatistiche() {
 
 // Wrapper magico per indirizzare i PDF e gli Excel verso il blocco corretto
 window.esportaStatistiche = function(tipo, formato) {
+    // BUG-62: se le statistiche non sono ancora state calcolate non c'è niente da esportare
+    const statDaEsportare = tipo === 'globale' ? window.statisticheGlobale : window.statisticheTurno;
+    // all'avvio statisticheTurno/Globale valgono {} (oggetto vuoto): senza totaleComande non sono ancora state calcolate
+    if (!statDaEsportare || statDaEsportare.totaleComande === undefined) {
+        notify("Nessuna statistica disponibile", "warn");
+        return;
+    }
     if (tipo === 'globale') {
         window.statistiche = window.statisticheGlobale;
         window.statistiche.tipoEsportazione = 'globale'; // SALVIAMO IL TIPO PER EXCEL E PDF
@@ -10298,10 +10651,10 @@ async function generaExcel() {
       
       // Costruisci le intestazioni dinamicamente in base alle impostazioni
       const intestazioni = ['Fascia Oraria', 'Cucina (pz)', 'Bere (pz)'];
-      if (window.settings && window.settings.snackAbilitato) intestazioni.push('Snack (pz)');
-      if (window.settings && window.settings.extra1Abilitato) intestazioni.push(`${window.nomiRepartiExtra?.extra1 || 'Extra 1'} (pz)`);
-      if (window.settings && window.settings.extra2Abilitato) intestazioni.push(`${window.nomiRepartiExtra?.extra2 || 'Extra 2'} (pz)`);
-      if (window.settings && window.settings.extra3Abilitato) intestazioni.push(`${window.nomiRepartiExtra?.extra3 || 'Extra 3'} (pz)`);
+      if (mostraRepFasce("snack", datiFasce)) intestazioni.push('Snack (pz)');
+      if (mostraRepFasce("extra1", datiFasce)) intestazioni.push(`${window.nomiRepartiExtra?.extra1 || 'Extra 1'} (pz)`);
+      if (mostraRepFasce("extra2", datiFasce)) intestazioni.push(`${window.nomiRepartiExtra?.extra2 || 'Extra 2'} (pz)`);
+      if (mostraRepFasce("extra3", datiFasce)) intestazioni.push(`${window.nomiRepartiExtra?.extra3 || 'Extra 3'} (pz)`);
       intestazioni.push('Totale Piatti', 'Prodotto più venduto');
 
       sheet4.addRow(intestazioni);
@@ -10319,10 +10672,10 @@ async function generaExcel() {
           
           // Costruisci la riga dati dinamicamente
           const rigaDati = [ora, d.cibo, d.bere];
-          if (window.settings && window.settings.snackAbilitato) rigaDati.push(d.snack);
-          if (window.settings && window.settings.extra1Abilitato) rigaDati.push(d.extra1);
-          if (window.settings && window.settings.extra2Abilitato) rigaDati.push(d.extra2);
-          if (window.settings && window.settings.extra3Abilitato) rigaDati.push(d.extra3);
+          if (mostraRepFasce("snack", datiFasce)) rigaDati.push(d.snack);
+          if (mostraRepFasce("extra1", datiFasce)) rigaDati.push(d.extra1);
+          if (mostraRepFasce("extra2", datiFasce)) rigaDati.push(d.extra2);
+          if (mostraRepFasce("extra3", datiFasce)) rigaDati.push(d.extra3);
           rigaDati.push(d.totale, nomeVincitore);
 
           sheet4.addRow(rigaDati);
@@ -10542,7 +10895,7 @@ function generaPdf() {
   listaComande.forEach(c => {
     if(y > 275){ doc.addPage(); y=20; }
 
-    const ts = c.timestamp || 0;
+    const ts = c.timestamp || c.data || 0; // BUG-41: analizzaComande salva l'ora in "data"
     const date = ts ? new Date(ts) : null;
     const dateStr = date ? `${date.getDate().toString().padStart(2,'0')}/${(date.getMonth()+1).toString().padStart(2,'0')} ${date.getHours().toString().padStart(2,'0')}:${date.getMinutes().toString().padStart(2,'0')}` : "";
 
@@ -10575,10 +10928,10 @@ function generaPdf() {
 
       // Generazione dinamica della stringa delle intestazioni reparti
       let repStr = "Cucina | Bere";
-      if (window.settings && window.settings.snackAbilitato) repStr += " | Snack";
-      if (window.settings && window.settings.extra1Abilitato) repStr += ` | ${window.nomiRepartiExtra?.extra1 || 'Ex1'}`;
-      if (window.settings && window.settings.extra2Abilitato) repStr += ` | ${window.nomiRepartiExtra?.extra2 || 'Ex2'}`;
-      if (window.settings && window.settings.extra3Abilitato) repStr += ` | ${window.nomiRepartiExtra?.extra3 || 'Ex3'}`;
+      if (mostraRepFasce("snack", datiFasce)) repStr += " | Snack";
+      if (mostraRepFasce("extra1", datiFasce)) repStr += ` | ${window.nomiRepartiExtra?.extra1 || 'Ex1'}`;
+      if (mostraRepFasce("extra2", datiFasce)) repStr += ` | ${window.nomiRepartiExtra?.extra2 || 'Ex2'}`;
+      if (mostraRepFasce("extra3", datiFasce)) repStr += ` | ${window.nomiRepartiExtra?.extra3 || 'Ex3'}`;
 
       doc.setFontSize(10); // Più piccolo perché la stringa può essere lunga
       doc.setFont(undefined, 'normal');
@@ -10596,10 +10949,10 @@ function generaPdf() {
           
           // Generazione dinamica dei valori dei reparti
           let pzStr = `${d.cibo} | ${d.bere}`;
-          if (window.settings && window.settings.snackAbilitato) pzStr += ` | ${d.snack}`;
-          if (window.settings && window.settings.extra1Abilitato) pzStr += ` | ${d.extra1}`;
-          if (window.settings && window.settings.extra2Abilitato) pzStr += ` | ${d.extra2}`;
-          if (window.settings && window.settings.extra3Abilitato) pzStr += ` | ${d.extra3}`;
+          if (mostraRepFasce("snack", datiFasce)) pzStr += ` | ${d.snack}`;
+          if (mostraRepFasce("extra1", datiFasce)) pzStr += ` | ${d.extra1}`;
+          if (mostraRepFasce("extra2", datiFasce)) pzStr += ` | ${d.extra2}`;
+          if (mostraRepFasce("extra3", datiFasce)) pzStr += ` | ${d.extra3}`;
           
           doc.text(String(ora), xLeft, y);
           doc.text(pzStr, xCenter, y, { align: "center" });
@@ -10649,8 +11002,22 @@ function generaPdf() {
 let istanzaGraficoTurno = null;
 let istanzaGraficoGlobale = null;
 
+// BUG-67: nel grafico e negli export delle fasce orarie un reparto compare se è acceso OPPURE se ha vendite
+// (prima, spegnendo Griglia, la sua colonna spariva anche se aveva venduto)
+function mostraRepFasce(rep, datiFasce) {
+    if (window.settings && window.settings[rep + "Abilitato"]) return true;
+    return Object.values(datiFasce || {}).some(d => d && (d[rep] || 0) > 0);
+}
 window.generaGraficoFasceOrarie = function(comandeArray, tipo) {
-    if (!comandeArray || comandeArray.length === 0) return;
+    if (!comandeArray || comandeArray.length === 0) {
+        // BUG-42: senza dati il grafico precedente va tolto (prima restava quello vecchio, anche nell'export)
+        if (tipo === 'turno' && istanzaGraficoTurno) { istanzaGraficoTurno.destroy(); istanzaGraficoTurno = null; }
+        if (tipo === 'globale' && istanzaGraficoGlobale) { istanzaGraficoGlobale.destroy(); istanzaGraficoGlobale = null; }
+        window[`datiFasce_${tipo}`] = null; // l'export (Excel/PDF) legge le fasce da qui: senza azzerarle restavano quelle del turno precedente
+        const divTopVuoto = document.getElementById(tipo === 'turno' ? 'topProdottiTurno' : 'topProdottiGlobale');
+        if (divTopVuoto) divTopVuoto.innerHTML = "";
+        return;
+    }
 
     const fasce = {};
 
@@ -10670,7 +11037,7 @@ window.generaGraficoFasceOrarie = function(comandeArray, tipo) {
         }
 
         if (c.piatti) {
-            c.piatti.forEach(p => {
+            piattiArray(c.piatti).forEach(p => {
 				if ((p.categoria || "").toLowerCase().trim() === "servizio" || p.nome === "Costo Asporto" || p.nome === "Coperto") return;
                 const qty = p.quantita || 1;
                 let cat = (p.categoria || "cibi").toLowerCase().trim();
@@ -10729,16 +11096,16 @@ window.generaGraficoFasceOrarie = function(comandeArray, tipo) {
         { label: 'Cucina', data: datiCibo, backgroundColor: '#FF9800' },
         { label: 'Bere', data: datiBere, backgroundColor: '#2196F3' }
     ];
-    if (window.settings && window.settings.snackAbilitato) {
+    if (mostraRepFasce("snack", fasce)) {
         datasetsToUse.push({ label: 'Snack/Fritti', data: datiSnack, backgroundColor: '#FFC107' });
     }
-    if (window.settings && window.settings.extra1Abilitato) {
+    if (mostraRepFasce("extra1", fasce)) {
         datasetsToUse.push({ label: window.nomiRepartiExtra?.extra1 || 'Extra 1', data: datiExtra1, backgroundColor: '#9C27B0' });
     }
-    if (window.settings && window.settings.extra2Abilitato) {
+    if (mostraRepFasce("extra2", fasce)) {
         datasetsToUse.push({ label: window.nomiRepartiExtra?.extra2 || 'Extra 2', data: datiExtra2, backgroundColor: '#4CAF50' });
     }
-    if (window.settings && window.settings.extra3Abilitato) {
+    if (mostraRepFasce("extra3", fasce)) {
         datasetsToUse.push({ label: window.nomiRepartiExtra?.extra3 || 'Extra 3', data: datiExtra3, backgroundColor: '#F44336' });
     }
 
@@ -10953,9 +11320,10 @@ function mostraFormSconto(piatto, id, containerRow) {
             scontoObj = { tipo: "percentuale", valore: v };
         } 
         else if (tipoSelect.value === "x_paga_y") {
-            const x = parseInt(xInput.value, 10);
-            const y = parseInt(yInput.value, 10);
-            if (isNaN(x) || isNaN(y) || x < 1 || y < 1) return notify("Inserisci numeri interi validi.", "warn");
+            // BUG-103 (SCO-04): parseInt("1.5") = 1 → prima un valore decimale veniva accettato e troncato
+            const x = Number(String(xInput.value).replace(",", "."));
+            const y = Number(String(yInput.value).replace(",", "."));
+            if (!Number.isInteger(x) || !Number.isInteger(y) || x < 1 || y < 1) return notify("Inserisci numeri interi validi.", "warn");
             if (y > x) return notify("Gli articoli pagati (Y) non possono superare quelli presi (X).", "error");
             scontoObj = { tipo: "x_paga_y", valore: { x, y } };
         } 
@@ -11091,13 +11459,22 @@ window.avviaTimerAnnullamento = function(idComanda, datiComanda) {
         
         if (!window.ultimaComandaDaAnnullare) return;
         const id = window.ultimaComandaDaAnnullare.id;
-        const c = window.ultimaComandaDaAnnullare.dati;
+        let c = window.ultimaComandaDaAnnullare.dati;
         window.ultimaComandaDaAnnullare = null;
-        
+
         showLoader();
         try {
+            // N18 (PAR-79): prima si usava la copia salvata all'invio → se l'Admin aveva già tolto/aggiunto piatti
+            // il magazzino tornava sbagliato e la modifica si perdeva. Ora si legge la comanda attuale.
+            const snapAttuale = await db.ref("comande/" + id).once("value");
+            if (!snapAttuale.exists()) {
+                notify("ℹ️ La comanda è già stata eliminata: non c'è niente da annullare.", "warn");
+                return;
+            }
+            c = snapAttuale.val();
+            if (!Array.isArray(c.piatti)) c.piatti = Object.values(c.piatti || {});
             // 1. RIPRISTINA GLI INGREDIENTI (Ripercorre la logica intelligente di scalo e inverte il processo)
-            const richieste = calcolaRichiesteDaPiatti(c.piatti || []);
+            const richieste = calcolaRichiesteDaPiatti(piattiArray(c.piatti));
             const jobs = [];
             const ingData = window.ingredientData || {};
             
@@ -11118,6 +11495,8 @@ window.avviaTimerAnnullamento = function(idComanda, datiComanda) {
             }
             
             // 2. ELIMINA LA COMANDA DEFINITIVAMENTE
+            // BUG-107 (ANN-05): prima la si marca come annullata, così i monitor che la stavano preparando avvisano
+            try { await db.ref("comande/" + id).update({ annullataDallaCassa: true }); await new Promise(r => setTimeout(r, 300)); } catch (e) {}
             await db.ref("comande/" + id).remove();
 
             // ---> INIZIO INSERIMENTO ROLLBACK CONTATORE <---
@@ -11138,6 +11517,9 @@ window.avviaTimerAnnullamento = function(idComanda, datiComanda) {
             // 3. RIPRISTINA IL CARRELLO A SCHERMO (Cosa utilissima se c'era solo un errore al volo)
             comandaCorrente = c.piatti || [];
             aggiornaComandaCorrente();
+            // BUG-38: il tavolo ora si azzera dopo l'invio, quindi annullando va rimesso quello della comanda
+            const inputTavoloAnnullo = document.getElementById("numeroTavoloCassa");
+            if (inputTavoloAnnullo && c.tavolo && !c.commento) inputTavoloAnnullo.value = c.tavolo;
             
             notify("✅ Ultima vendita annullata! Carrello e ingredienti ripristinati.", "success");
             
@@ -11159,6 +11541,8 @@ document.addEventListener("DOMContentLoaded", () => {
     const noteInput = document.getElementById("noteComanda");
 
     inviaBtn.addEventListener("click", async () => {
+        // PAR-89: offline lo schermo è bloccato al mouse ma Alt+I/Invio arrivano lo stesso: non si invia
+        if (!navigator.onLine) { notify("📡 Sei offline: la comanda NON è stata inviata.", "error"); return; }
         const num = numInput ? numInput.value.trim() : "";
         let lettera = letteraInput ? letteraInput.value.trim().toUpperCase() : "";
 
@@ -11178,7 +11562,10 @@ document.addEventListener("DOMContentLoaded", () => {
             return;
         }
 
-        const piattiValidi = comandaCorrente.filter(p => p.quantita > 0);
+        // BUG-114: copia dei piatti al momento del clic; se durante l'invio il carrello cambia, la comanda resta quella cliccata
+        const piattiValidi = JSON.parse(JSON.stringify(comandaCorrente.filter(p => p.quantita > 0)));
+        const carrelloAlClic = JSON.stringify(comandaCorrente);
+        const totaleAlClic = parseFloat(document.getElementById("totale").innerText) || 0;
 
         if (!piattiValidi.length) {
             notify("Inserisci almeno un piatto con quantità maggiore di 0!", "error");
@@ -11209,6 +11596,7 @@ document.addEventListener("DOMContentLoaded", () => {
 		    }
 		}
 
+        window.__invioInCorso = (window.__invioInCorso || 0) + 1; // SIC-08: vedi ricarica al ritorno della rete
         try {
             inviaBtn.disabled = true;
             inviaBtn.innerText = "Invio in corso...";
@@ -11299,7 +11687,7 @@ document.addEventListener("DOMContentLoaded", () => {
 			const metodoPagamento = metodoPagamentoEl ? metodoPagamentoEl.value : "contanti";
 			
 			// ---> INIZIO NOVITÀ: CALCOLO IMPORTI SEPARATI <---
-			let totaleComanda = parseFloat(document.getElementById("totale").innerText) || 0;
+			let totaleComanda = totaleAlClic; // BUG-114: prima rileggeva il totale a schermo dopo le attese del database
 			let contantiFatti = 0;
 			let posFatti = 0;
 			
@@ -11324,8 +11712,8 @@ document.addEventListener("DOMContentLoaded", () => {
 			    if (document.getElementById("tickExtra2") && document.getElementById("tickExtra2").checked) noteDestinazioni.push("extra2");
 			    if (document.getElementById("tickExtra3") && document.getElementById("tickExtra3").checked) noteDestinazioni.push("extra3");
 			} else {
-			    noteDestinazioni = ["cucina"];
-			    if (window.settings.snackAbilitato) noteDestinazioni.push("snack");
+			    // BUG-37: senza scelta delle destinazioni la nota deve arrivare a tutti i reparti (prima Bere ed Extra non la vedevano mai)
+			    noteDestinazioni = ["cucina", "bere", "snack", "extra1", "extra2", "extra3"];
 			}
 			
 			let numeroTavolo = "";
@@ -11343,6 +11731,8 @@ document.addEventListener("DOMContentLoaded", () => {
 			    statoExtra1: extra1.length > 0 ? "da fare" : "completato",
 			    statoExtra2: extra2.length > 0 ? "da fare" : "completato",
 			    statoExtra3: extra3.length > 0 ? "da fare" : "completato",
+			    // BUG-45: reparti che preparano davvero la comanda (dopo i dirottamenti) → li usa il tracker stato-ordine
+			    repartiCoinvolti: Object.entries({ cucina: cibo, bere, snack, extra1, extra2, extra3 }).filter(([, a]) => a.length > 0).map(([r]) => r),
 			    timestamp: Date.now(),
 			    orario: orario,
 			    note: note || "",
@@ -11368,13 +11758,16 @@ document.addEventListener("DOMContentLoaded", () => {
 			if(typeof aggiungiEsperienza === "function") aggiungiEsperienza(10); // 10 punti per ogni scontrino
 	
 	        // --- 7. STAMPA E RESET FRONTEND (MANTENUTO) ---
-            const piattiDaStampare = [...comandaCorrente];
+            const piattiDaStampare = piattiValidi; // BUG-114: si stampa quello che è stato salvato
+            const carrelloCambiato = JSON.stringify(comandaCorrente) !== carrelloAlClic;
+            const piattiAggiuntiNelFrattempo = carrelloCambiato ? togliPiattiGiaInviati(comandaCorrente, JSON.parse(carrelloAlClic)) : [];
             const noteDaStampare = note;
             const numeroComandaDaStampare = numeroComandaFinale;
 			const scontoDaStampare = window.scontoGlobaleCorrente ? JSON.parse(JSON.stringify(window.scontoGlobaleCorrente)) : null;
             const asportoCheck = document.getElementById("checkAsporto");
       		const testoAsporto = (asportoCheck && asportoCheck.checked) ? "DA ASPORTO" : "";
-            comandaCorrente = [];
+            comandaCorrente = piattiAggiuntiNelFrattempo; // di solito vuoto
+            if (piattiAggiuntiNelFrattempo.length) notify("ℹ️ I piatti toccati durante l'invio sono rimasti nel carrello per la prossima comanda: controllali.", "warn");
 			window.rimuoviScontoGlobaleCassa();
 			if (typeof resetPagamentoMisto === 'function') resetPagamentoMisto();
             if(typeof aggiornaComandaCorrente === 'function') aggiornaComandaCorrente();
@@ -11382,10 +11775,13 @@ document.addEventListener("DOMContentLoaded", () => {
             
             if (noteInput) noteInput.value = ""; 
             if (!window.settings.comandeProgressive && numInput) {
-                numInput.value = ""; 
+                numInput.value = "";
             }
             if (letteraInput) letteraInput.value = "";
-            
+            // BUG-38: il tavolo della comanda appena inviata non deve restare per la successiva
+            const inputTavoloDopoInvio = document.getElementById("numeroTavoloCassa");
+            if (inputTavoloDopoInvio) inputTavoloDopoInvio.value = "";
+
             totalePagato = 0;
             const totalePagatoSpan = document.getElementById("totalePagato");
             const restoDovutoSpan = document.getElementById("restoDovuto");
@@ -11394,6 +11790,10 @@ document.addEventListener("DOMContentLoaded", () => {
             
             if(typeof aggiornaSuggerimentoResto === 'function') aggiornaSuggerimentoResto();
             if (checkAsporto) checkAsporto.checked = false;
+            // N17: togliendo la spunta via codice l'evento "change" non parte, quindi il campo Tavolo restava
+            // disabilitato (grigio) e con "Richiedi tavolo" ON non si poteva più inviare la comanda successiva
+            const inputTavoloRiattiva = document.getElementById("numeroTavoloCassa");
+            if (inputTavoloRiattiva) { inputTavoloRiattiva.disabled = false; inputTavoloRiattiva.style.backgroundColor = ""; }
 
             if (!window.settings.stampaAutomaticaComande) {
                 notify("✅ Comanda " + numeroComandaFinale + " inviata con successo!", "info");
@@ -11411,6 +11811,7 @@ document.addEventListener("DOMContentLoaded", () => {
             console.error("Errore invio comanda:", err);
             notify("Errore invio comanda: " + (err.message || err), "error");
         } finally {
+            window.__invioInCorso = Math.max(0, (window.__invioInCorso || 1) - 1);
             inviaBtn.disabled = false;
             inviaBtn.innerText = "Invia Comanda";
             if(typeof aggiornaStatoInvio === 'function') aggiornaStatoInvio();
@@ -11437,7 +11838,8 @@ function sincronizzaDisplayLive() {
         piatti: (typeof comandaCorrente !== 'undefined' ? comandaCorrente : []).map(p => ({
             nome: p.nome,
             quantita: p.quantita,
-            prezzo: p.sconto ? (calcolaPrezzoConSconto(p) / p.quantita) : p.prezzo, // prezzo unitario calcolato
+            prezzo: p.prezzo, // prezzo unitario di listino
+            prezzoRiga: calcolaPrezzoConSconto(p, comandaCorrente), // BUG-40: totale riga già scontato (come nel carrello)
             
             // 🔥 ECCO LA MAGIA: AGGIUNGIAMO I DATI CHE MANCAVANO!
             extraPrezzo: p.extraPrezzo || 0,
@@ -11577,7 +11979,8 @@ function riproduciSuonoNotifica() {
 // ------------------- NOTIFY (toast informativi) -------------------
 function notify(msg, type = "info") {
 	const msgLower = msg.toLowerCase();
-    if (msgLower.includes("nuovo messaggio") && window.aggiungiNotificaBadge) window.aggiungiNotificaBadge("chat");
+    // BUG-50: la notifica della chat è "💬 Nuovo da …" o "🔒 Privato da …"
+    if ((msgLower.includes("nuovo messaggio") || msgLower.includes("nuovo da ") || msgLower.includes("privato da ")) && window.aggiungiNotificaBadge) window.aggiungiNotificaBadge("chat");
     if (msgLower.includes("nuova comanda") && window.aggiungiNotificaBadge) window.aggiungiNotificaBadge("comande");
     const div = document.createElement("div");
     div.className = `toast ${type}`;
@@ -12022,8 +12425,10 @@ if (backupDbBtn) {
             try {
                 showLoader();
                 const snap = await db.ref().once("value");
-                const fullData = snap.val() || {};
-                
+                const fullData = { ...(snap.val() || {}) };
+                delete fullData.cloud_backups; // N7: niente backup dentro al backup
+                delete fullData.displayLive;
+
                 const dataKey = Date.now();
                 const label = `Salvataggio Manuale - ${new Date().toLocaleString('it-IT')}`;
                 
@@ -12341,7 +12746,7 @@ async function stampaComanda(items, numeroComanda, note = "", cliente = {}) {
             doc.text(`TAVOLO: ${cliente.tavolo}`, pageWidth / 2, y, { align: "center" }); y += 8;
         }
         // ---> FINE STAMPA NUMERO TAVOLO <---
-		if (cliente && cliente.commento && cliente.commento.toUpperCase().includes("ASPORTO")) {
+		if (cliente && cliente.commento && /ASPORTO|DELIVEROO|EVENTO/.test(cliente.commento.toUpperCase())) { // BUG-65
             doc.setFontSize(18); 
             doc.text(`*** DA ASPORTO ***`, pageWidth / 2, y, { align: "center" }); y += 8;
         }
@@ -13178,7 +13583,7 @@ async function aggiornaTempoMedioCassa(comandeData) {
 
     // 2. Calcola i tempi solo per i reparti NON esclusi
     Object.values(comandeData).forEach(c => {
-        const { cibo, bere, snack, extra1, extra2, extra3 } = separaComanda(c.piatti || []);
+        const { cibo, bere, snack, extra1, extra2, extra3 } = separaComanda(piattiArray(c.piatti));
         
         reparti.forEach(rep => {
             // Se il reparto è escluso dalle impostazioni, lo saltiamo
@@ -13226,14 +13631,20 @@ async function aggiornaTempoMedioCassa(comandeData) {
 // --- FUNZIONE DI AGGIORNAMENTO STATO E CONTROLLO TERMINE GLOBALE ---
 async function aggiornaStatoConTermine(comandaId, chiaveStato, nuovoStato) {
     const comandaRef = db.ref("comande/" + comandaId);
-    await comandaRef.update({ [chiaveStato]: nuovoStato });
+    const aggiornamentoStato = { [chiaveStato]: nuovoStato };
+    // Ora di fine del reparto (es. timestampFine_cucina): serve a dashboard, tempo medio cassa, statistiche e classifica.
+    // Prima la salvava solo il pulsante dell'Admin, quindi con i monitor questi dati restavano vuoti.
+    if (nuovoStato === "completato" && /^stato/.test(chiaveStato)) {
+        aggiornamentoStato["timestampFine_" + chiaveStato.slice(5).toLowerCase()] = Date.now();
+    }
+    await comandaRef.update(aggiornamentoStato);
     
     // Controlla se la comanda è terminata in tutti i reparti ATTIVI E CHE HANNO PIATTI
     const snapshot = await comandaRef.once("value");
     const c = snapshot.val();
     if (!c) return;
 
-    const { cibo, bere, snack, extra1, extra2, extra3 } = separaComanda(c.piatti || []);
+    const { cibo, bere, snack, extra1, extra2, extra3 } = separaComanda(piattiArray(c.piatti));
     const s = window.settings || {};
     
     let completata = true;
@@ -13332,23 +13743,30 @@ function aggiornaVistaSommario(reparto) {
             // Conta solo ciò che è "da fare" o "in elaborazione"
             if (ordine[statoKey] === 'da fare' || ordine[statoKey] === 'in elaborazione') {
                 
-                const piattiSeparati = separaComanda(ordine.piatti || []);
+                const piattiSeparati = separaComanda(piattiArray(ordine.piatti));
                 
                 // Usiamo l'arrayKey corretta ('cibo' invece di 'cucina')
                 const piattiReparto = piattiSeparati[arrayKey] || [];
                 
+                // BUG-108 (MON-10): i totali tengono separati "da fare" e "in elaborazione"
+                const inPreparazione = ordine[statoKey] === 'in elaborazione';
+                const somma = (nome, q) => {
+                    if (!totali[nome]) totali[nome] = { tot: 0, fare: 0, prep: 0 };
+                    totali[nome].tot += q;
+                    if (inPreparazione) totali[nome].prep += q; else totali[nome].fare += q;
+                };
                 piattiReparto.forEach(articolo => {
                     // Contiamo i piatti principali
                     if (articolo.isMainHere !== false) {
                         let nomePiatto = articolo.nome.replace(/\s*\([\+\-].*?\)/g, "").trim(); 
-                        totali[nomePiatto] = (totali[nomePiatto] || 0) + parseInt(articolo.quantita || 1);
+                        somma(nomePiatto, parseInt(articolo.quantita || 1));
                     }
 
                     // Se ci sono contorni gestiti dallo stesso reparto, sommiamo anche loro
                     if (articolo.contorniScelti && articolo.contorniScelti.length > 0) {
                         articolo.contorniScelti.forEach(c => {
                             let nomeContorno = c.nome.replace(/\s*\([\+\-].*?\)/g, "").trim();
-                            totali[nomeContorno] = (totali[nomeContorno] || 0) + parseInt(articolo.quantita || 1);
+                            somma(nomeContorno, parseInt(articolo.quantita || 1));
                         });
                     }
                 });
@@ -13361,7 +13779,7 @@ function aggiornaVistaSommario(reparto) {
         listaHtml.innerHTML = ''; 
 
         // Ordiniamo dalla quantità più alta alla più bassa
-        const voci = Object.entries(totali).sort((a, b) => b[1] - a[1]); 
+        const voci = Object.entries(totali).sort((a, b) => b[1].tot - a[1].tot); 
 
         if (voci.length === 0) {
             listaHtml.innerHTML = `<li style="justify-content:center; color:#777; font-size:1.2rem; border:none; padding:40px;">Nessun piatto in coda! 🎉 Dai una pulita alla griglia!</li>`;
@@ -13369,7 +13787,8 @@ function aggiornaVistaSommario(reparto) {
             for (const [nome, qta] of voci) {
                 listaHtml.innerHTML += `
                     <li>
-                        <span class="qta-evidenza">${qta}</span> ${nome}
+                        <span class="qta-evidenza">${qta.tot}</span> ${escapeHtml(nome)}
+                        <small style="margin-left:8px; color:#777;">(da fare ${qta.fare} · in preparazione ${qta.prep})</small>
                     </li>
                 `;
             }
@@ -13393,6 +13812,16 @@ db.ref("comande").on("value", snap => {
         aggiornaVistaSommario(ruoloSommarioAperto);
     }
 });
+// BUG-51: Alt+C chiamava svuotaCarrello(), che non esisteva
+window.svuotaCarrello = function() {
+    if (!comandaCorrente || comandaCorrente.length === 0) return;
+    comandaCorrente = [];
+    if (typeof window.rimuoviScontoGlobaleCassa === "function") window.rimuoviScontoGlobaleCassa();
+    if (typeof resetPagamentoMisto === "function") resetPagamentoMisto();
+    aggiornaComandaCorrente();
+    if (typeof sincronizzaDisplayLive === "function") sincronizzaDisplayLive();
+    notify("🧹 Carrello svuotato", "info");
+};
 // ================= GESTIONE TASTIERA (ESC / ENTER) =================
 document.addEventListener("keydown", function(e) {
     // Escludiamo il caso in cui l'utente sta scrivendo in una textarea (es. le note comanda o la chat).
@@ -13437,6 +13866,7 @@ document.addEventListener("keydown", function(e) {
         } 
         else if (e.key === "Enter") {
             e.preventDefault();
+            if (modaleAttivo.dataset.invioNonConferma === "true") return; // PAR-88
             // Cerca il bottone di conferma/salvataggio 
             const btnConferma = modaleAttivo.querySelector(".btn-salva, #confermaArchiviaBtn, #btnSalvaFondo, #btnSalvaSconto") 
                 || Array.from(modaleAttivo.querySelectorAll("button")).find(b => {
@@ -13451,11 +13881,19 @@ document.addEventListener("keydown", function(e) {
 
     // 3. GESTIONE CASSA PRINCIPALE (Se nessun modale è aperto)
     // Permette di usare "INVIO" per spedire la comanda se sei nella schermata Aggiungi Comanda
-    if (e.key === "Enter" && window.isLoggedInCassa) {
+    // N14: Invio nella casella della chat manda il messaggio
+    if (e.key === "Enter" && e.target && e.target.id && e.target.id.startsWith("chatInput")) {
+        e.preventDefault();
+        const btnChat = document.getElementById(e.target.id.replace("chatInput", "chatSend") + "Btn");
+        if (btnChat) btnChat.click();
+        return;
+    }
+    // BUG-17: l'Invio che spedisce la comanda è una scorciatoia → solo con Scorciatoie tastiera ON
+    if (e.key === "Enter" && window.isLoggedInCassa && window.settings && window.settings.scorciatoieTastiera) {
         const tabAggiungi = document.getElementById("aggiungiComandaTab");
         if (tabAggiungi && tabAggiungi.classList.contains("active")) {
-            // Impedisce di inviare la comanda se stiamo cercando qualcosa nella barra di ricerca
-            if (e.target.id !== "cercaComandaCassa") {
+            // Impedisce di inviare la comanda se stiamo scrivendo in un campo di ricerca/filtro
+            if (!(e.target.id || "").startsWith("cerca")) {
                 const btnInvia = document.getElementById("inviaComandaBtn");
                 if (btnInvia && !btnInvia.disabled) {
                     e.preventDefault();
@@ -13654,11 +14092,9 @@ function isVis(elem) {
 
 // 3. Verifica se l'utente è Admin analizzando la presenza degli elementi nel DOM (non la visibilità)
 function isUtenteAdmin() {
-    // Se c'è un bottone con onclick="simulaRuolo" da qualche parte nell'HTML, sei Admin
-    if (document.querySelector("[onclick*='simulaRuolo']")) return true;
-    // Se c'è il bottone di ritorno (anche se in display:none), sei un Admin in simulazione
-    if (document.getElementById("passaACassaBtn")) return true;
-    return false;
+    // BUG-01: prima bastava la presenza dei bottoni simulaRuolo nell'HTML (sempre presenti), quindi chiunque era "admin".
+    // Ora vale solo l'utente che ha fatto login come Admin (anche mentre simula un altro ruolo: __adminReale).
+    return window.isLoggedInAdmin === true || window.__adminReale === true;
 }
 
 // 4. Motore Logout Esatto
@@ -13695,6 +14131,13 @@ document.addEventListener("keydown", function(e) {
 	if (!window.settings.scorciatoieTastiera) return;
     if (e.altKey) {
         const key = e.key.toLowerCase();
+        // PAR-02 / PAR-89: con un popup aperto (varianti, combo, modifica…) o con lo schermo offline le scorciatoie
+        // non devono agire sulla schermata sotto (es. Alt+I inviava la comanda col popup varianti aperto)
+        const comboAperto = document.getElementById("popupCombo")?.style.display === "flex";
+        const popupAperto = [...document.querySelectorAll(".modal-overlay, #popupVisibilitaPreordini, #modal-sommario")]
+            .some(m => m.style.display !== "none" && !m.classList.contains("hidden") && m.id !== "loader" && m.id !== "offlineLoader");
+        const schermoOffline = typeof offlineLoader !== "undefined" && offlineLoader && offlineLoader.style.display === "flex";
+        if (schermoOffline || ((comboAperto || popupAperto) && key !== "h")) return;
         
         // ================= AZIONI UNIVERSALI =================
         switch(key) {
@@ -13874,7 +14317,8 @@ async function eseguiAutoBackupCloud() {
             // 3. Cancelliamo quelli vecchi per tenerne sempre e solo 2
             const snapBackups = await refBackups.once("value");
             const backups = snapBackups.val() || {};
-            const keys = Object.keys(backups).sort((a, b) => backups[a].timestamp - backups[b].timestamp); // Dal più vecchio al più nuovo
+            const keys = Object.keys(backups).filter(k => !backups[k].label) // N7: solo i backup automatici (i manuali hanno "label")
+                .sort((a, b) => backups[a].timestamp - backups[b].timestamp); // Dal più vecchio al più nuovo
             
             if (keys.length > 2) {
                 const keysToDelete = keys.slice(0, keys.length - 2); // Trova tutti gli scarti oltre i due più recenti
@@ -13889,6 +14333,13 @@ async function eseguiAutoBackupCloud() {
     }
 }
 // 4. Mostra i Backup nell'Interfaccia Grafica Admin (Con tasto Elimina singolo)
+// N7: elenco dei backup Cloud solo per l'Admin (contengono tutto il database)
+function avviaAscoltoBackupCloud() {
+    db.ref("cloud_backups").off("value");
+    db.ref("cloud_backups").on("value", snap => {
+        renderCloudBackups(snap.val() || {});
+    }, err => console.warn("Backup Cloud non leggibili:", err));
+}
 function renderCloudBackups(backupsData) {
     const container = document.getElementById("listaCloudBackups");
     if (!container) return;
@@ -13915,7 +14366,9 @@ function renderCloudBackups(backupsData) {
         div.style.marginBottom = "8px"; // Piccola spaziatura tra un salvataggio e l'altro
 
         const info = document.createElement("div");
-        info.innerHTML = `<b>☁️ Salvataggio:</b> ${date.toLocaleDateString('it-IT')} - ${date.toLocaleTimeString('it-IT')}`;
+        // BUG-94 (BKP-07): prima l'elenco mostrava solo la data, senza distinguere backup manuali e automatici
+        const tipoBackup = b.label ? "Salvataggio Manuale" : "Salvataggio Automatico";
+        info.innerHTML = `<b>☁️ ${tipoBackup}:</b> ${date.toLocaleDateString('it-IT')} - ${date.toLocaleTimeString('it-IT')}`;
         
         const btnContainer = document.createElement("div");
         btnContainer.style.display = "flex";
@@ -14211,6 +14664,7 @@ async function apriPopupMansionario(azionePostConferma = null, isLogout = false)
 
         modal.innerHTML = html;
         overlay.appendChild(modal);
+        if (isObbligatorio) overlay.dataset.obbligatorio = "true"; // BUG-03
         document.body.appendChild(overlay);
 
         // Riabilitiamo le spunte all'interno dell'HTML (che erano state disabilitate nell'editor)
@@ -14389,15 +14843,21 @@ window.apriPopupScarti = async function(reparto) {
             }
 
             // Salviamo il log per lo storico (utile per le statistiche admin future)
-            await db.ref("scarti").push({
-                tipo: selectVal.split("_")[0], // "ing" o "menu"
-                id_oggetto: selectVal.split("_")[1],
-                nome: itemName,
-                quantita: qty,
-                reparto: reparto,
-                timestamp: Date.now(),
-                operatore_uid: uid || "sconosciuto"
-            });
+            // N4: le scorte sono GIÀ state scalate: se il registro non si salva (es. regole Firebase) non si deve
+            // ripetere lo scarto, altrimenti "Riprova" scala due volte. L'id viene preso intero (può contenere "_").
+            try {
+                await db.ref("scarti").push({
+                    tipo: selectVal.split("_")[0], // "ing" o "menu"
+                    id_oggetto: selectVal.slice(selectVal.indexOf("_") + 1),
+                    nome: itemName,
+                    quantita: qty,
+                    reparto: reparto,
+                    timestamp: Date.now(),
+                    operatore_uid: uid || "sconosciuto"
+                });
+            } catch (errLog) {
+                console.warn("Registro scarti non salvato:", errLog);
+            }
 
             notify(`✅ ${qty}x ${itemName} registrato come scarto. Scorte aggiornate!`, "info");
             overlay.remove();
@@ -14638,7 +15098,7 @@ window.apriQRModal = function(mode) {
             notify("Inserisci un numero di tavolo prima di generare il QR!", "warn");
             return;
         }
-        link += `&t=${encodeURIComponent(tav)}`;
+        link += `&t=${encodeURIComponent(tav).replace(/'/g, "%27")}`; // PRE-29: l'apostrofo rompeva l'onclick di copia
         titolo = `QR Code - Tavolo ${tav} 🍽️`;
     }
 
@@ -14736,21 +15196,15 @@ window.caricaSpeseAdmin = function() {
     });
 
     // 2. Intercetta il calcolo globale per prendere il Lordo
-    db.ref("comande").on("value", snap => {
-        let totIncassi = 0;
-        snap.forEach(s => {
-            const c = s.val();
-            if (c.piatti) {
-                c.piatti.forEach(p => {
-                    const q = p.quantita || 1;
-                    const prezzoRiga = typeof calcolaPrezzoConSconto === "function" 
-                        ? calcolaPrezzoConSconto(p) 
-                        : (p.prezzo + (p.extraPrezzo || 0)) * q;
-                    totIncassi += prezzoRiga;
-                });
-            }
-        });
-        globaleIncassoLordo = totIncassi;
+    db.ref("comande").on("value", async snap => {
+        // BUG-43: prima sommava solo le comande correnti e ignorava lo sconto globale, mentre le spese sono di tutto
+        // l'evento. Ora: stesso calcolo delle Statistiche (analizzaComande) su turno attuale + turni archiviati.
+        const comandeTutte = { ...(snap.val() || {}) };
+        try {
+            const storicoSpese = (await db.ref("storico_giornate").once("value")).val() || {};
+            Object.values(storicoSpese).forEach(t => { if (t && t.comande) Object.assign(comandeTutte, t.comande); });
+        } catch (e) { console.warn("Spese: archivio non leggibile", e); }
+        globaleIncassoLordo = analizzaComande(comandeTutte, 0).totaleIncasso || 0;
         aggiornaRiepilogoSpese();
     });
 };
@@ -14797,12 +15251,17 @@ window.aggiungiSpesa = function() {
         document.getElementById("spesaPagatoDa").value = "";
         document.getElementById("spesaDaRimborsare").checked = false;
         if (typeof notify === "function") notify("Spesa registrata con successo!", "success");
+    }).catch(err => {
+        // CON-11: prima, se il database rifiutava la scrittura, non compariva nessun messaggio
+        if (typeof notify === "function") notify("❌ Errore salvataggio spesa: " + (err && err.message ? err.message : err), "error");
     });
 };
 
 window.toggleRimborsoSpesa = function(id, statoAttuale) {
     db.ref("spese/" + id).update({ rimborsato: !statoAttuale }).then(() => {
         if (typeof notify === "function") notify(!statoAttuale ? "Rimborso segnato come SALDATO!" : "Rimborso annullato.", "info");
+    }).catch(err => {
+        if (typeof notify === "function") notify("❌ Errore aggiornamento spesa: " + (err && err.message ? err.message : err), "error");
     });
 };
 
@@ -14934,7 +15393,7 @@ function generaListaArticoliDaDividere() {
     const listaPiatti = window.idPreordineInDivisione ? window.comandaInDivisione : comandaCorrente;
 
     listaPiatti.forEach((p, indexOriginale) => {
-        let prz = calcolaPrezzoConSconto(p) / p.quantita; 
+        let prz = calcolaPrezzoConSconto(p, listaPiatti) / p.quantita; // BUG-14: X paga Y su tutta la comanda
         for(let i=0; i<p.quantita; i++) {
             window.articoliScomposti.push({
                 nome: p.nome,
@@ -14943,6 +15402,14 @@ function generaListaArticoliDaDividere() {
             });
         }
     });
+    // BUG-28: con uno sconto globale la somma degli articoli non era mai uguale al totale da pagare → impossibile confermare.
+    // Si ripartisce lo sconto in proporzione sui singoli articoli.
+    const totaleDovutoArticoli = parseFloat((document.getElementById("contoMistoTotaleDovuto")?.innerText || "").replace("€", ""));
+    const sommaArticoli = window.articoliScomposti.reduce((s, a) => s + a.prezzo, 0);
+    if (!isNaN(totaleDovutoArticoli) && sommaArticoli > 0 && Math.abs(sommaArticoli - totaleDovutoArticoli) > 0.005) {
+        const fattoreArticoli = totaleDovutoArticoli / sommaArticoli;
+        window.articoliScomposti.forEach(a => { a.prezzo = a.prezzo * fattoreArticoli; });
+    }
     renderizzaArticoliDaDividere();
 }
 

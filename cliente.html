@@ -216,7 +216,7 @@
         }
 
         db.ref("impostazioni/displayClienteAbilitato").on("value", snap => {
-            monitorAbilitato = snap.val() ?? true;
+            monitorAbilitato = snap.val() === true; // BUG-58: in Admin il display risulta OFF se la chiave non esiste
             if (!monitorAbilitato) mostraSezione("disabledDiv");
             else refreshStatus(auth.currentUser);
         });
@@ -397,7 +397,10 @@
                     if (p.sconto && p.sconto.tipo === "percentuale") {
                         prezzoSingoloScontato = prezzoSingoloScontato * (1 - (p.sconto.valore / 100));
                     }
-                    const prezzoTotalePiatto = (prezzoSingoloScontato + (p.extraPrezzo || 0)) * (p.quantita || 1);
+                    // BUG-40: la cassa manda già il totale di riga (sconti, aggiunte, X paga Y): non va ricalcolato
+                    const prezzoTotalePiatto = typeof p.prezzoRiga === "number"
+                        ? p.prezzoRiga
+                        : (prezzoSingoloScontato + (p.extraPrezzo || 0)) * (p.quantita || 1);
                 
                     // 4. STRUTTURA FINALE
                     htmlComanda += `
