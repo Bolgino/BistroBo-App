@@ -110,11 +110,26 @@
     const db = firebase.database();
 
     // Applica in tempo reale il tema del BistroBò
-    db.ref("impostazioni/tema").on("value", snap => {
-      const tema = snap.val() || "default";
+    // BUG-57: stessa logica delle altre pagine (tema manuale → stagionale → notte dalle 21 alle 5)
+    let temaManuale404 = "default", stagionali404 = false, notte404 = false;
+    function stagione404() {
+      const d = new Date(), m = d.getMonth() + 1, g = d.getDate();
+      if ((m === 3 && g >= 21) || m === 4 || m === 5 || (m === 6 && g <= 20)) return "primavera";
+      if ((m === 6 && g >= 21) || m === 7 || m === 8 || (m === 9 && g <= 22)) return "estate";
+      if ((m === 9 && g >= 23) || m === 10 || m === 11 || (m === 12 && g <= 20)) return "autunno";
+      return "inverno";
+    }
+    function applicaTema404() {
+      let tema = temaManuale404;
+      if (stagionali404) tema = stagione404();
+      if (notte404) { const h = new Date().getHours(); if (h >= 21 || h < 5) tema = "notte"; }
       document.body.className = ""; // pulizia classi
       document.body.classList.add("tema-" + tema, "tema-caricato");
-    });
+    }
+    db.ref("impostazioni/tema").on("value", snap => { temaManuale404 = snap.val() || "default"; applicaTema404(); });
+    db.ref("impostazioni/temiStagionaliAttivi").on("value", snap => { stagionali404 = snap.val() === true; applicaTema404(); });
+    db.ref("impostazioni/modalitaNotte").on("value", snap => { notte404 = snap.val() === true; applicaTema404(); });
+    setInterval(applicaTema404, 60000);
   </script>
 </body>
 </html>
