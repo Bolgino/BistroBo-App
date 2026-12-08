@@ -8056,7 +8056,16 @@ async function caricaComandePerRuolo(daFareDiv, storicoDiv, ruolo) {
                         textDiv.style.flexDirection = "column";
 
                         // 🔥 Usiamo nomePulito al posto di i.nome
-                        textDiv.innerHTML = `<span> ${i.quantita}x ${escapeHtml(nomePulito)}</span>${variantiHtml}`;
+                        // BUG-121 (MNU-03/04): diete e allergeni anche sui monitor dei reparti, in rosso come in Lista comande
+                        let tagDieta = "";
+                        if (i.tags) {
+                            if (i.tags.sg) tagDieta += "[SG]";
+                            if (i.tags.sl) tagDieta += "[SL]";
+                            if (i.tags.v) tagDieta += "[V]";
+                            if (i.tags.vg) tagDieta += "[VG]";
+                        }
+                        const tagDietaHtml = tagDieta ? ` <span style="color:#d32f2f; font-weight:900; font-size:0.95em;">${tagDieta}</span>` : "";
+                        textDiv.innerHTML = `<span> ${i.quantita}x ${escapeHtml(nomePulito)}${tagDietaHtml}</span>${variantiHtml}`;
 
                         if (i.note && i.note.trim() !== "") {
                             textDiv.innerHTML += `<div style="margin-top:2px;"><small style="color:#d9534f; margin-left:10px;">📝 Note: ${escapeHtml(i.note)}</small></div>`;
