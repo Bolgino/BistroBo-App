@@ -1,4 +1,4 @@
-const CACHE_NAME = 'bistrobo-cache-v3'; // BUG-59: nuova versione → i telefoni scaricano la lista aggiornata
+const CACHE_NAME = 'bistrobo-cache-v4'; // BUG-52: nuove immagini dei soldi → i telefoni scaricano la lista aggiornata
 const ASSETS_TO_CACHE = [
   './',
   './index.html',
@@ -13,6 +13,13 @@ const ASSETS_TO_CACHE = [
   './img/moneta05.png',
   './img/moneta02.png',
   './img/moneta01.png',
+  './img/moneta005.png', // BUG-52
+  './img/banconota200.png',
+  './img/banconota100.png',
+  './img/banconota50.png',
+  './img/banconota20.png',
+  './img/banconota10.png',
+  './img/banconota5.png',
   './main/style.css',
   './main/script.js',
   './preordini.js',
