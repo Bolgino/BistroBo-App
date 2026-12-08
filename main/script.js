@@ -3341,7 +3341,7 @@ function gestisciFondoCassa(forzaModifica = false) {
             <p style="font-size: 0.9em; color: #555; margin-bottom: 15px;">
                 ${forzaModifica ? "Modifica l'importo attuale o azzera il fondo." : "Inserisci l'importo di partenza presente in cassa per la giornata."}
             </p>
-            <input type="number" step="0.01" id="inputFondoCassa" value="${fondoAttuale !== "" ? fondoAttuale : "50.00"}" 
+            <input type="text" inputmode="decimal" id="inputFondoCassa" value="${fondoAttuale !== "" ? fondoAttuale : "50.00"}" 
                    style="width: 100%; box-sizing: border-box; padding: 10px; margin-bottom: 20px; border: 1px solid #ccc; border-radius: 6px; font-size: 1.1rem; text-align: center;">
             <div class="modal-actions">
                 ${forzaModifica ? `<button class="btn-chiudi" id="btnChiudiFondo">Annulla</button>` : ""}
@@ -3366,8 +3366,9 @@ function gestisciFondoCassa(forzaModifica = false) {
 
         // Tasto di salvataggio (usato sia dalla Cassa che dall'Admin)
         document.getElementById("btnSalvaFondo").onclick = () => {
-            let valStr = document.getElementById("inputFondoCassa").value.replace(",", ".");
-            const fondo = parseFloat(valStr);
+            // BUG-123 (PAG-01): campo di testo con tastiera numerica → "80,50" vale 80,50 qualunque sia la lingua del browser
+            let valStr = document.getElementById("inputFondoCassa").value.trim().replace(",", ".");
+            const fondo = valStr === "" ? NaN : Number(valStr);
             if (!isNaN(fondo) && fondo >= 0) {
                 db.ref("impostazioni/fondoCassa").set(fondo);
 				if (typeof logAttivita === "function") logAttivita(`Ha impostato il fondo cassa a €${fondo.toFixed(2)}`);
@@ -15359,8 +15360,9 @@ function aggiornaRiepilogoSpese() {
 
 window.aggiungiSpesa = function() {
     const desc = document.getElementById("spesaDescrizione").value.trim();
-    const importoStr = document.getElementById("spesaImporto").value.replace(",", ".");
-    const importo = parseFloat(importoStr);
+    // BUG-123 (SPE-07): campo di testo con tastiera numerica → "12,50" vale 12,50 qualunque sia la lingua del browser
+    const importoStr = document.getElementById("spesaImporto").value.trim().replace(",", ".");
+    const importo = importoStr === "" ? NaN : Number(importoStr);
     const pagatoDa = document.getElementById("spesaPagatoDa").value.trim();
     const daRimborsare = document.getElementById("spesaDaRimborsare").checked;
 
