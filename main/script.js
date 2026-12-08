@@ -3614,6 +3614,8 @@ window.simulaRuolo = function(ruoloScelto) {
 
     // INIZIALIZZA LA CHAT NELLA SCHERMATA SIMULATA
     initChat();
+    // BUG-122 (BAC-06): l'avviso della bacheca per il reparto simulato compare subito
+    if (typeof initBachecaListener === "function") initBachecaListener();
 };
 
 function mostraAdminDaSimulazione() {
@@ -3661,6 +3663,10 @@ function mostraAdminDaSimulazione() {
 
     // RIATTIVA LA CHAT ADMIN
     initChat();
+    // BUG-122: tornando Admin l'avviso del reparto simulato sparisce
+    const avvisoSimulato = document.getElementById("modalAvvisoGlobale");
+    if (avvisoSimulato) { avvisoSimulato.classList.add("hidden"); avvisoSimulato.style.display = "none"; }
+    if (typeof initBachecaListener === "function") initBachecaListener();
     
     document.querySelector("#adminDiv .tabBtn:first-child").click();
 }
