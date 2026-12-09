@@ -6320,6 +6320,7 @@ async function caricaGestioneComandeAdmin() {
         if (typeof aggiornaDashboardAdmin === "function") aggiornaDashboardAdmin(data);
         listaDiv.innerHTML = "";
         let ordiniCount = 0;
+        const correzioniStatiAdmin = {}; // BUG-126
         // 🔹 Leggi una sola volta se lo snack è abilitato
         let snackAbilitato = false;
         try {
@@ -6345,11 +6346,11 @@ async function caricaGestioneComandeAdmin() {
             // N11 (CON-08): vedi riapriRepartoDestinazione
             riapriRepartoDestinazione(c, id);
 
-            // 🔹 Evita loop: aggiorna solo localmente, non scrivere subito su Firebase
-            if ((!snack || snack.length === 0) && c.statoSnack !== "completato") { c.statoSnack = "completato"; setTimeout(() => { db.ref("comande/" + id).update({ statoSnack: "completato" }).catch(err => null); }, 0); }
-            if ((!extra1 || extra1.length === 0) && c.statoExtra1 !== "completato") { c.statoExtra1 = "completato"; setTimeout(() => { db.ref("comande/" + id).update({ statoExtra1: "completato" }).catch(err => null); }, 0); }
-            if ((!extra2 || extra2.length === 0) && c.statoExtra2 !== "completato") { c.statoExtra2 = "completato"; setTimeout(() => { db.ref("comande/" + id).update({ statoExtra2: "completato" }).catch(err => null); }, 0); }
-            if ((!extra3 || extra3.length === 0) && c.statoExtra3 !== "completato") { c.statoExtra3 = "completato"; setTimeout(() => { db.ref("comande/" + id).update({ statoExtra3: "completato" }).catch(err => null); }, 0); }
+            // BUG-126: gli stati mancanti si correggono in locale e si salvano tutti insieme dopo il disegno (vedi sotto)
+            if ((!snack || snack.length === 0) && c.statoSnack !== "completato") { c.statoSnack = "completato"; correzioniStatiAdmin[id + "/statoSnack"] = "completato"; }
+            if ((!extra1 || extra1.length === 0) && c.statoExtra1 !== "completato") { c.statoExtra1 = "completato"; correzioniStatiAdmin[id + "/statoExtra1"] = "completato"; }
+            if ((!extra2 || extra2.length === 0) && c.statoExtra2 !== "completato") { c.statoExtra2 = "completato"; correzioniStatiAdmin[id + "/statoExtra2"] = "completato"; }
+            if ((!extra3 || extra3.length === 0) && c.statoExtra3 !== "completato") { c.statoExtra3 = "completato"; correzioniStatiAdmin[id + "/statoExtra3"] = "completato"; }
            
             function formattaPiattoAdmin(i) {
                 // --- MAGIA PER PIATTO PRINCIPALE ---
@@ -6711,6 +6712,13 @@ async function caricaGestioneComandeAdmin() {
             ordiniCount++;
         });
         document.getElementById("conteggioComandeAdmin").innerText = ordiniCount;
+        // BUG-126: una sola scrittura per tutte le comande da correggere (e mai due insieme)
+        if (Object.keys(correzioniStatiAdmin).length > 0 && !window.__correzioneStatiInCorso) {
+            window.__correzioneStatiInCorso = true;
+            setTimeout(() => {
+                db.ref("comande").update(correzioniStatiAdmin).catch(err => null).then(() => { window.__correzioneStatiInCorso = false; });
+            }, 0);
+        }
     });
 
     // Helper per aggiornare testo e colore del pulsante in base allo stato
