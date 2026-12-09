@@ -4276,3 +4276,1594 @@ db.ref("impostazioni/temiStagionaliAttivi").on("value", snap => { stagionali404 
 db.ref("impostazioni/modalitaNotte").on("value", snap => { notte404 = snap.val() === true; applicaTema404(); });
 setInterval(applicaTema404, 60000);
 ```
+
+# Secondo giro — bug rinviati e test della LAN (ramo `fix/rinviati-e-lan`)
+
+Correzioni fatte dopo la PR #3: i bug rinviati decisi insieme (BUG-15, 87, 52, 61, 120, UI-01, UI-09, SIC-16) e quelli trovati
+facendo girare la batteria del foglio Debug_BistroBo anche sulla versione LAN (BUG-121…125, UI-01b, UI-01c). Per ogni blocco: file, riga
+di prima e di dopo, **codice vecchio** e **codice nuovo**. Se un blocco tocca più correzioni è sotto la prima ("vedi anche").
+
+## Indice (secondo giro)
+
+| Codice | Correzione | File |
+|---|---|---|
+| BUG-15 | Numero comanda progressivo preso con una transazione: due casse non danno mai lo stesso numero | `main/script.js` |
+| BUG-52 | Resto: monete da 5 centesimi e banconote da 100 e 200 € (immagini disegnate) | `sw.js` |
+| BUG-61 | Telefono obbligatorio nei preordini: campo mostrato e chiesto anche in Fila e al Tavolo, letto in tempo reale | `main/script.js`, `preordini.js` |
+| BUG-87 | Modifica comanda: se il totale cambia si rifà la divisione contanti/POS (pagamento misto: la chiede all'Admin) | `main/script.js` |
+| BUG-120 | Lista dei preordini in Admin: due aggiornamenti ravvicinati non disegnano più insieme "Nessun preordine" e le schede | `preordini.js` |
+| BUG-121 | Diete e allergeni [SG][SL][V][VG] anche sui monitor dei reparti | `main/script.js` |
+| BUG-122 | Avviso in bacheca visibile subito simulando il reparto e nascosto tornando Admin | `main/script.js` |
+| BUG-123 | Fondo cassa e importo spese accettano la virgola con qualsiasi lingua del browser | `index.html`, `main/script.js` |
+| BUG-124 | Pagina cliente: nel riepilogo prima dell'invio nome, note, telefono, indirizzo e tavolo del link sono testo (non HTML) | `preordini.js` |
+| BUG-125 | Pagina cliente: menu combo scontato, lo sconto non viene più applicato due volte nel carrello | `preordini.js` |
+| SIC-16 | Regole del database: ogni reparto può cambiare solo lo stato del proprio reparto sulle comande | `firebase-rules-corrette.json` |
+| UI-01 | Leggibilità dei temi: testi e bottoni con contrasto sufficiente in tutti i temi | `index.html`, `main/script.js`, `main/style.css` |
+| UI-01b | Temi Notte e Astronave: testo scuro e leggibile nei bottoni dei piatti della Cassa | `main/style.css` |
+| UI-01c | Tema chiaro: bottoni colorati del monitor (Scarti, Vista Sommario) con testo bianco | `main/style.css` |
+| UI-09 | Cassa su telefono: impaginazione verticale usabile | `main/style.css` |
+
+### BUG-15 — Numero comanda progressivo preso con una transazione: due casse non danno mai lo stesso numero
+
+Dove: `main/script.js`, riga 875 (prima) → riga 875 (dopo)
+
+**Vecchio:**
+```js
+                            showLoader();
+                            
+                            // 1. Cancella comande attuali, PREORDINI, contatore e cassa
+                            await db.ref("comande").remove();
+                            await db.ref("preordini").remove(); // 🔥 ELIMINA I PREORDINI PENDENTI
+                            await db.ref("impostazioni/contatoreComande").set(0); 
+                            await db.ref("impostazioni/fondoCassa").remove();
+                            // BUG-04: il registro attività NON si cancella più qui (ha il suo pulsante "Svuota log")
+```
+**Nuovo:**
+```js
+                            showLoader();
+                            
+                            // 1. Cancella comande attuali, PREORDINI, contatore e cassa
+                            await db.ref("comande").remove();
+                            await db.ref("numeriComande").remove(); // BUG-15: prenotazioni dei numeri manuali
+                            await db.ref("preordini").remove(); // 🔥 ELIMINA I PREORDINI PENDENTI
+                            await db.ref("impostazioni/contatoreComande").set(0); 
+                            await db.ref("impostazioni/fondoCassa").remove();
+                            // BUG-04: il registro attività NON si cancella più qui (ha il suo pulsante "Svuota log")
+```
+
+Dove: `main/script.js`, riga 1950 (prima) → riga 1962 (dopo)
+
+**Vecchio:**
+```js
+            });
+
+            // 3. Cancella le comande attive, il contatore e il fondo cassa
+            await db.ref("comande").remove();
+            await db.ref("impostazioni/contatoreComande").set(0); 
+			logAttivita(`Ha archiviato il turno con nome: "${nomeTurno}" e azzerato le casse.`);
+            await db.ref("impostazioni/fondoCassa").remove(); 
+
+            notify(`✅ Turno "${nomeTurno}" archiviato con successo!`, "success");
+```
+**Nuovo:**
+```js
+            });
+
+            // 3. Cancella le comande attive, il contatore e il fondo cassa
+            await db.ref("comande").remove();
+            await db.ref("numeriComande").remove(); // BUG-15: prenotazioni dei numeri manuali
+            await db.ref("impostazioni/contatoreComande").set(0);
+			logAttivita(`Ha archiviato il turno con nome: "${nomeTurno}" e azzerato le casse.`);
+            await db.ref("impostazioni/fondoCassa").remove(); 
+
+            notify(`✅ Turno "${nomeTurno}" archiviato con successo!`, "success");
+```
+
+Dove: `main/script.js`, riga 4927 (prima) → riga 4940 (dopo) — vedi anche BUG-52
+
+**Vecchio:**
+```js
+    }
+
+    return prezzoBaseEExtra * q;
+}
+// -------------------- SOLDI --------------------
+const soldi = [
+    { val: 50, img: "img/banconota50.png" },
+    { val: 20, img: "img/banconota20.png" },
+    { val: 10, img: "img/banconota10.png" },
+    { val: 5, img: "img/banconota5.png" },
+    { val: 2, img: "img/moneta2.png" },
+    { val: 1, img: "img/moneta1.png" },
+    { val: 0.5, img: "img/moneta05.png" },
+    { val: 0.2, img: "img/moneta02.png" },
+    { val: 0.1, img: "img/moneta01.png" }
+];
+let totalePagato = 0;
+const totalePagatoSpan = document.getElementById("totalePagato");
+const restoDovutoSpan = document.getElementById("restoDovuto");
+```
+**Nuovo:**
+```js
+    }
+
+    return prezzoBaseEExtra * q;
+}
+// -------------------- BUG-15: PRENOTAZIONE ATOMICA DEL NUMERO COMANDA (numerazione manuale) --------------------
+// numeriComande/<numero> = { id: id della comanda, ts: quando è stato prenotato }.
+// Una prenotazione resta valida finché la sua comanda esiste; se la comanda non c'è (invio fallito o comanda
+// cancellata) la prenotazione scade dopo 30 secondi, il tempo massimo di un invio.
+function chiaveNumeroComanda(numero) { return String(numero).replace(/[.#$\[\]\/]/g, "_"); }
+async function prenotaNumeroComanda(numero, idComanda) {
+    const refNumero = db.ref("numeriComande/" + chiaveNumeroComanda(numero));
+    const prima = (await refNumero.once("value")).val();
+    let idEsistente = null;
+    if (prima && prima.id && prima.id !== idComanda) {
+        const c = await db.ref("comande/" + prima.id).once("value");
+        if (c.exists()) idEsistente = prima.id;
+    }
+    const adesso = Date.now();
+    const res = await refNumero.transaction(attuale => {
+        if (!attuale || attuale.id === idComanda) return { id: idComanda, ts: adesso };
+        if (attuale.id === idEsistente) return; // la comanda con questo numero esiste: numero occupato
+        if (adesso - (Number(attuale.ts) || 0) < 30000) return; // un'altra cassa lo sta inviando adesso
+        return { id: idComanda, ts: adesso }; // prenotazione vecchia senza comanda: il numero è libero
+    });
+    return !!(res && res.committed);
+}
+function liberaNumeroComanda(numero, idComanda) {
+    return db.ref("numeriComande/" + chiaveNumeroComanda(numero)).transaction(attuale => {
+        if (attuale && attuale.id === idComanda) return null;
+        return; // prenotato da un'altra comanda: non si tocca
+    }).catch(() => {});
+}
+// -------------------- SOLDI --------------------
+// BUG-52 (PAG-07): aggiunti 200 €, 100 € e 5 centesimi (prima il resto di 7,65 € si fermava a 7,60 e niente banconote sopra i 50 €)
+const soldi = [
+    { val: 200, img: "img/banconota200.png" },
+    { val: 100, img: "img/banconota100.png" },
+    { val: 50, img: "img/banconota50.png" },
+    { val: 20, img: "img/banconota20.png" },
+    { val: 10, img: "img/banconota10.png" },
+    { val: 5, img: "img/banconota5.png" },
+    { val: 2, img: "img/moneta2.png" },
+    { val: 1, img: "img/moneta1.png" },
+    { val: 0.5, img: "img/moneta05.png" },
+    { val: 0.2, img: "img/moneta02.png" },
+    { val: 0.1, img: "img/moneta01.png" },
+    { val: 0.05, img: "img/moneta005.png" }
+];
+let totalePagato = 0;
+const totalePagatoSpan = document.getElementById("totalePagato");
+const restoDovutoSpan = document.getElementById("restoDovuto");
+```
+
+Dove: `main/script.js`, riga 11601 (prima) → riga 11664 (dopo)
+
+**Vecchio:**
+```js
+            inviaBtn.disabled = true;
+            inviaBtn.innerText = "Invio in corso...";
+
+            let numeroComandaFinale = "";
+
+            // --- 4. ASSEGNAZIONE NUMERO E CONTROLLO DUPLICATI SUPER SICURO ---
+            if (window.settings.comandeProgressive) {
+                // SISTEMA PROGRESSIVO AUTOMATICO
+```
+**Nuovo:**
+```js
+            inviaBtn.disabled = true;
+            inviaBtn.innerText = "Invio in corso...";
+
+            let numeroComandaFinale = "";
+            const refComandaNuova = db.ref("comande").push(); // BUG-15: l'id serve già per prenotare il numero
+            let numeroPrenotato = null;
+
+            // --- 4. ASSEGNAZIONE NUMERO E CONTROLLO DUPLICATI SUPER SICURO ---
+            if (window.settings.comandeProgressive) {
+                // SISTEMA PROGRESSIVO AUTOMATICO
+```
+
+Dove: `main/script.js`, riga 11641 (prima) → riga 11706 (dopo)
+
+**Vecchio:**
+```js
+            } else {
+                // SISTEMA MANUALE TRADIZIONALE
+                numeroComandaFinale = String(num) + lettera;
+                const existing = await db.ref("comande").orderByChild("numero").equalTo(numeroComandaFinale).once("value");
+                
+                if (existing.exists()) {
+                    notify("❌ Comanda " + numeroComandaFinale + " già presente! Non è possibile inviarne un'altra identica.", "error");
+                    inviaBtn.disabled = false;
+                    inviaBtn.innerText = "Invia Comanda";
+                    return;
+```
+**Nuovo:**
+```js
+            } else {
+                // SISTEMA MANUALE TRADIZIONALE
+                numeroComandaFinale = String(num) + lettera;
+                const existing = await db.ref("comande").orderByChild("numero").equalTo(numeroComandaFinale).once("value");
+                // BUG-15 (CON-02): il controllo qui sopra non basta se due casse inviano lo stesso numero nello stesso istante.
+                // Il numero viene anche prenotato con una transazione: lo ottiene una sola cassa.
+                if (!existing.exists() && await prenotaNumeroComanda(numeroComandaFinale, refComandaNuova.key)) numeroPrenotato = numeroComandaFinale;
+
+                if (!numeroPrenotato) {
+                    notify("❌ Comanda " + numeroComandaFinale + " già presente! Non è possibile inviarne un'altra identica.", "error");
+                    inviaBtn.disabled = false;
+                    inviaBtn.innerText = "Invia Comanda";
+                    return;
+```
+
+Dove: `main/script.js`, riga 11655 (prima) → riga 11723 (dopo)
+
+**Vecchio:**
+```js
+            const richieste = calcolaRichiesteDaPiatti(piattiValidi);
+            const resIng = await applicaDecrementiIngredienti(richieste);
+
+            if (!resIng.success) {
+                notify("Impossibile inviare comanda: " + (resIng.message || "errore ingredienti"), "error");
+                // Tolto return, il finally sblocca
+                throw new Error(resIng.message || "errore ingredienti"); 
+            }
+
+            // --- 6. COSTRUZIONE OGGETTO COMANDA (MANTENUTO E MIGLIORATO) ---
+			const orario = new Date().toLocaleTimeString("it-IT", { hour12: false });
+			const ref = db.ref("comande").push();
+			
+			// 🔹 FIX ANTI-CRASH: Assegniamo " = []" in fase di destrutturazione. 
+			// Se una categoria manca o è vuota, JS le assegnerà forzatamente un array vuoto, evitando l'errore .length.
+			const {
+```
+**Nuovo:**
+```js
+            const richieste = calcolaRichiesteDaPiatti(piattiValidi);
+            const resIng = await applicaDecrementiIngredienti(richieste);
+
+            if (!resIng.success) {
+                if (numeroPrenotato) liberaNumeroComanda(numeroPrenotato, refComandaNuova.key); // BUG-15: il numero torna libero
+                notify("Impossibile inviare comanda: " + (resIng.message || "errore ingredienti"), "error");
+                // Tolto return, il finally sblocca
+                throw new Error(resIng.message || "errore ingredienti"); 
+            }
+
+            // --- 6. COSTRUZIONE OGGETTO COMANDA (MANTENUTO E MIGLIORATO) ---
+			const orario = new Date().toLocaleTimeString("it-IT", { hour12: false });
+			const ref = refComandaNuova; // BUG-15: stesso id usato per prenotare il numero
+			
+			// 🔹 FIX ANTI-CRASH: Assegniamo " = []" in fase di destrutturazione. 
+			// Se una categoria manca o è vuota, JS le assegnerà forzatamente un array vuoto, evitando l'errore .length.
+			const {
+```
+
+### BUG-52 — Resto: monete da 5 centesimi e banconote da 100 e 200 € (immagini disegnate)
+
+Dove: `sw.js`, riga 1 (prima) → riga 1 (dopo)
+
+**Vecchio:**
+```js
+const CACHE_NAME = 'bistrobo-cache-v3'; // BUG-59: nuova versione → i telefoni scaricano la lista aggiornata
+const ASSETS_TO_CACHE = [
+  './',
+  './index.html',
+  './cliente.html',
+```
+**Nuovo:**
+```js
+const CACHE_NAME = 'bistrobo-cache-v4'; // BUG-52: nuove immagini dei soldi → i telefoni scaricano la lista aggiornata
+const ASSETS_TO_CACHE = [
+  './',
+  './index.html',
+  './cliente.html',
+```
+
+Dove: `sw.js`, riga 12 (prima) → riga 12 (dopo)
+
+**Vecchio:**
+```js
+  './img/moneta1.png',
+  './img/moneta05.png',
+  './img/moneta02.png',
+  './img/moneta01.png',
+  './main/style.css',
+  './main/script.js',
+  './preordini.js',
+  './favicon.ico',
+```
+**Nuovo:**
+```js
+  './img/moneta1.png',
+  './img/moneta05.png',
+  './img/moneta02.png',
+  './img/moneta01.png',
+  './img/moneta005.png', // BUG-52
+  './img/banconota200.png',
+  './img/banconota100.png',
+  './img/banconota50.png',
+  './img/banconota20.png',
+  './img/banconota10.png',
+  './img/banconota5.png',
+  './main/style.css',
+  './main/script.js',
+  './preordini.js',
+  './favicon.ico',
+```
+
+### BUG-61 — Telefono obbligatorio nei preordini: campo mostrato e chiesto anche in Fila e al Tavolo, letto in tempo reale
+
+Dove: `main/script.js`, riga 1117 (prima) → riga 1118 (dopo)
+
+**Vecchio:**
+```js
+            window.settings.preordiniAbilitati = val;
+            aggiornaVisibilitaSuonoPreordini();
+        });
+    }
+    // 🔹 ORDINA PREORDINI
+    const toggleOrdinaPreordiniBtn = document.getElementById("toggleOrdinaPreordiniBtn");
+    const settingOrdinaPreordiniDiv = document.getElementById("settingOrdinaPreordini");
+    const ordinaPreordiniRef = db.ref("impostazioni/ordinaPreordini");
+```
+**Nuovo:**
+```js
+            window.settings.preordiniAbilitati = val;
+            aggiornaVisibilitaSuonoPreordini();
+        });
+    }
+    // BUG-61 (IMP-15): "Telefono obbligatorio nei preordini" (impostazioni/preordiniRichiediInfo) ora esiste in Admin e funziona
+    const toggleRichiediInfoBtn = document.getElementById("togglePreordiniRichiediInfoBtn");
+    const settingRichiediInfoDiv = document.getElementById("settingRichiediInfoPreordini");
+    if (toggleRichiediInfoBtn) {
+        initToggle(toggleRichiediInfoBtn, db.ref("impostazioni/preordiniRichiediInfo"), {on: "ON", off: "OFF"}, false, val => {
+            window.settings.preordiniRichiediInfo = val;
+        });
+        db.ref("impostazioni/preordiniAbilitati").on("value", snap => {
+            if (settingRichiediInfoDiv) settingRichiediInfoDiv.style.display = (snap.exists() && snap.val() === true) ? "flex" : "none";
+        });
+    }
+    // 🔹 ORDINA PREORDINI
+    const toggleOrdinaPreordiniBtn = document.getElementById("toggleOrdinaPreordiniBtn");
+    const settingOrdinaPreordiniDiv = document.getElementById("settingOrdinaPreordini");
+    const ordinaPreordiniRef = db.ref("impostazioni/ordinaPreordini");
+```
+
+Dove: `preordini.js`, riga 11 (prima) → riga 11 (dopo)
+
+**Vecchio:**
+```js
+// BUG-63: il testo scritto dal cliente (nome, telefono, indirizzo, note…) va mostrato come testo, mai come HTML
+function escapeHtml(testo) {
+    return String(testo ?? "").replace(/[&<>"'`]/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;", "`": "&#96;" }[ch]));
+}
+let ingredientiGlobali = {}; // Per avere gli ingredienti sempre a disposizione
+
+// ================================================================
+// 🔹 1️⃣ GESTIONE TEMA GLOBALE (Manuale, Stagionale, Notte)
+```
+**Nuovo:**
+```js
+// BUG-63: il testo scritto dal cliente (nome, telefono, indirizzo, note…) va mostrato come testo, mai come HTML
+function escapeHtml(testo) {
+    return String(testo ?? "").replace(/[&<>"'`]/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;", "`": "&#96;" }[ch]));
+}
+// BUG-61 (IMP-15): con "Telefono obbligatorio nei preordini" acceso il campo telefono compare anche in Fila e al Tavolo
+// (Deliveroo ed Evento lo mostrano e lo chiedono già)
+function telefonoRichiestoDallaModalita() { return window.currentPreorderMode === "deliveroo" || window.currentPreorderMode === "sanmatteo"; }
+function aggiornaCampoTelefonoRichiesto() {
+    const telWrap = document.getElementById("telefonoWrapper");
+    if (!telWrap || telefonoRichiestoDallaModalita()) return;
+    telWrap.style.display = (window.settings && window.settings.preordiniRichiediInfo === true) ? "block" : "none";
+}
+let ingredientiGlobali = {}; // Per avere gli ingredienti sempre a disposizione
+
+// ================================================================
+// 🔹 1️⃣ GESTIONE TEMA GLOBALE (Manuale, Stagionale, Notte)
+```
+
+Dove: `preordini.js`, riga 977 (prima) → riga 988 (dopo)
+
+**Vecchio:**
+```js
+  totale = 0;
+
+  // 🔹 Applica tema dal DB prima di mostrare tutto
+  applicaTemaDaDatabase();
+    // Legge la nuova impostazione
+    const snapInfo = await db.ref("impostazioni/preordiniRichiediInfo").once("value");
+    window.settings.preordiniRichiediInfo = snapInfo.exists() ? snapInfo.val() : false;
+   
+
+    // 🟢 AGGIUNGI QUESTE DUE RIGHE ESATTAMENTE QUI:
+    const snapExtra = await db.ref("impostazioni/sistemaExtraAbilitato").once("value");
+```
+**Nuovo:**
+```js
+  totale = 0;
+
+  // 🔹 Applica tema dal DB prima di mostrare tutto
+  applicaTemaDaDatabase();
+    // BUG-61 (IMP-15): "Telefono obbligatorio nei preordini" letto in tempo reale e usato davvero
+    db.ref("impostazioni/preordiniRichiediInfo").on("value", snapInfo => {
+        window.settings.preordiniRichiediInfo = snapInfo.exists() && snapInfo.val() === true;
+        aggiornaCampoTelefonoRichiesto();
+    });
+   
+
+    // 🟢 AGGIUNGI QUESTE DUE RIGHE ESATTAMENTE QUI:
+    const snapExtra = await db.ref("impostazioni/sistemaExtraAbilitato").once("value");
+```
+
+Dove: `preordini.js`, riga 1298 (prima) → riga 1311 (dopo)
+
+**Vecchio:**
+```js
+            ? `🍽️ Stai ordinando per il <b>Tavolo ${escapeHtml(tavoloPreimpostato)}</b>. Ti porteremo tutto noi!`
+            : `⚠️ Link del tavolo non valido: inquadra di nuovo il QR code che trovi sul tavolo.`; // BUG-53
+        document.getElementById("campiDinamiciWrapper").prepend(infoBox);
+    }
+    // Permette al cliente di cancellare un piatto se ci ha ripensato
+    function rimuoviDalCarrello(index) {
+        carrelloCliente.splice(index, 1);
+        aggiornaRiepilogoCarrelloUI();
+```
+**Nuovo:**
+```js
+            ? `🍽️ Stai ordinando per il <b>Tavolo ${escapeHtml(tavoloPreimpostato)}</b>. Ti porteremo tutto noi!`
+            : `⚠️ Link del tavolo non valido: inquadra di nuovo il QR code che trovi sul tavolo.`; // BUG-53
+        document.getElementById("campiDinamiciWrapper").prepend(infoBox);
+    }
+    aggiornaCampoTelefonoRichiesto(); // BUG-61
+    // Permette al cliente di cancellare un piatto se ci ha ripensato
+    function rimuoviDalCarrello(index) {
+        carrelloCliente.splice(index, 1);
+        aggiornaRiepilogoCarrelloUI();
+```
+
+Dove: `preordini.js`, riga 1567 (prima) → riga 1581 (dopo)
+
+**Vecchio:**
+```js
+        } else if (window.currentPreorderMode === "sanmatteo") {
+            if (!telValue || telPuro.length < 8) { notifypreordini("⚠ Inserisci un numero di telefono valido (min. 8 cifre)!", "warn"); return; }
+            if (document.getElementById("posizioneCliente").value.trim().length < 2) { notifypreordini("⚠ Inserisci una postazione valida!", "warn"); return; }
+            if (!document.getElementById("orarioConsegnaCliente").value.trim()) { notifypreordini("⚠ Inserisci l'orario desiderato!", "warn"); return; }
+        }
+
+        const piatti = carrelloCliente.map(c => {
+            return {
+```
+**Nuovo:**
+```js
+        } else if (window.currentPreorderMode === "sanmatteo") {
+            if (!telValue || telPuro.length < 8) { notifypreordini("⚠ Inserisci un numero di telefono valido (min. 8 cifre)!", "warn"); return; }
+            if (document.getElementById("posizioneCliente").value.trim().length < 2) { notifypreordini("⚠ Inserisci una postazione valida!", "warn"); return; }
+            if (!document.getElementById("orarioConsegnaCliente").value.trim()) { notifypreordini("⚠ Inserisci l'orario desiderato!", "warn"); return; }
+        } else if (window.settings.preordiniRichiediInfo === true) {
+            // BUG-61: telefono obbligatorio anche in Fila e al Tavolo
+            if (!telValue || telPuro.length < 8) { notifypreordini("⚠ Inserisci un numero di telefono valido (min. 8 cifre)!", "warn"); return; }
+        }
+
+        const piatti = carrelloCliente.map(c => {
+            return {
+```
+
+Dove: `preordini.js`, riga 1615 (prima) → riga 1632 (dopo)
+
+**Vecchio:**
+```js
+        } else if (window.currentPreorderMode === "tavolo") {
+            const urlP = new URLSearchParams(window.location.search);
+            html += `<p><b>Tavolo:</b> ${urlP.get('t')}</p>`;
+        }
+
+        html += `<hr><h3>Piatti</h3>`;
+        piatti.forEach(p => { html += `<div>${p.quantita}× ${p.nome} — €${p.prezzo.toFixed(2)}</div>`; });
+        html += `<hr><p><b>Totale: €${totale.toFixed(2)}</b></p>`;
+```
+**Nuovo:**
+```js
+        } else if (window.currentPreorderMode === "tavolo") {
+            const urlP = new URLSearchParams(window.location.search);
+            html += `<p><b>Tavolo:</b> ${urlP.get('t')}</p>`;
+        }
+        if (!telefonoRichiestoDallaModalita() && window.settings.preordiniRichiediInfo === true) {
+            html += `<p><b>Telefono:</b> ${escapeHtml(telValue)}</p>`; // BUG-61
+        }
+
+        html += `<hr><h3>Piatti</h3>`;
+        piatti.forEach(p => { html += `<div>${p.quantita}× ${p.nome} — €${p.prezzo.toFixed(2)}</div>`; });
+        html += `<hr><p><b>Totale: €${totale.toFixed(2)}</b></p>`;
+```
+
+Dove: `preordini.js`, riga 1651 (prima) → riga 1671 (dopo)
+
+**Vecchio:**
+```js
+            } else if (window.currentPreorderMode === "tavolo") {
+                const urlP = new URLSearchParams(window.location.search);
+                preordine.tavoloPreimpostato = urlP.get('t');
+            }
+
+            try {
+                const nuovoPreordineRef = await preordiniRef.push(preordine);
+                const preordineId = nuovoPreordineRef.key;
+```
+**Nuovo:**
+```js
+            } else if (window.currentPreorderMode === "tavolo") {
+                const urlP = new URLSearchParams(window.location.search);
+                preordine.tavoloPreimpostato = urlP.get('t');
+            }
+            if (!preordine.telefono && window.settings.preordiniRichiediInfo === true && telValue) preordine.telefono = telValue; // BUG-61
+
+            try {
+                const nuovoPreordineRef = await preordiniRef.push(preordine);
+                const preordineId = nuovoPreordineRef.key;
+```
+
+### BUG-87 — Modifica comanda: se il totale cambia si rifà la divisione contanti/POS (pagamento misto: la chiede all'Admin)
+
+Dove: `main/script.js`, riga 7453 (prima) → riga 7498 (dopo)
+
+**Vecchio:**
+```js
+                    if (totMod < 0) totMod = 0;
+                }
+                updateData.totale = Math.round(totMod * 100) / 100;
+
+                await db.ref("comande/" + id).update(updateData);
+                
+                // --- INIZIO LOGICA DETTAGLIATA LOG ---
+                const formattaPiattiLog = (piattiArray) => (piattiArray || []).map(p => `${p.quantita}x ${p.nome}`).join(", ");
+```
+**Nuovo:**
+```js
+                    if (totMod < 0) totMod = 0;
+                }
+                updateData.totale = Math.round(totMod * 100) / 100;
+
+                // BUG-87 (INC-07): se il totale cambia, anche la divisione contanti/POS va rifatta (prima restava quella
+                // vecchia e statistiche e chiusura cassa non tornavano). Pagamento misto: la chiede all'Admin.
+                const totPrima = Math.round((Number(comanda.totale) || 0) * 100) / 100;
+                if (updateData.totale !== totPrima) {
+                    if (comanda.metodoPagamento === "misto") {
+                        const divisione = await chiediRipartizioneMisto(totPrima, updateData.totale, Number(comanda.importoContanti) || 0, Number(comanda.importoPos) || 0);
+                        if (!divisione) return; // annullato: si resta nel popup Modifica comanda
+                        updateData.importoContanti = divisione.contanti;
+                        updateData.importoPos = divisione.pos;
+                    } else if (comanda.metodoPagamento === "pos") {
+                        updateData.importoContanti = 0;
+                        updateData.importoPos = updateData.totale;
+                    } else if (comanda.importoContanti !== undefined || comanda.importoPos !== undefined) {
+                        updateData.importoContanti = updateData.totale;
+                        updateData.importoPos = 0;
+                    }
+                }
+
+                await db.ref("comande/" + id).update(updateData);
+                
+                // --- INIZIO LOGICA DETTAGLIATA LOG ---
+                const formattaPiattiLog = (piattiArray) => (piattiArray || []).map(p => `${p.quantita}x ${p.nome}`).join(", ");
+```
+
+Dove: `main/script.js`, riga 13929 (prima) → riga 13998 (dopo)
+
+**Vecchio:**
+```js
+});
+// attiva di default "Aggiungi Comanda"
+document.getElementById("aggiungiComandaTab").classList.add("active");
+// ================= FUNZIONE POPUP CUSTOM (Sostituisce i prompt) =================
+function chiediValoreConPopup(titolo, messaggio, valoreDefault, callback) {
+    const overlay = document.createElement("div");
+    overlay.className = "modal-overlay";
+    overlay.style.zIndex = "10005";
+```
+**Nuovo:**
+```js
+});
+// attiva di default "Aggiungi Comanda"
+document.getElementById("aggiungiComandaTab").classList.add("active");
+// ================= FUNZIONE POPUP CUSTOM (Sostituisce i prompt) =================
+// BUG-87: nuova divisione contanti/POS quando la modifica cambia il totale di una comanda pagata in modo misto.
+// Proposta: il POS resta quello di prima (se non supera il nuovo totale), la differenza va sui contanti.
+// Restituisce { contanti, pos } oppure null se l'Admin annulla.
+function chiediRipartizioneMisto(totalePrima, totaleNuovo, contantiPrima, posPrima) {
+    return new Promise(resolve => {
+        const r2 = n => Math.round(n * 100) / 100;
+        const posProposto = r2(Math.min(Math.max(posPrima, 0), totaleNuovo));
+        const contantiProposti = r2(totaleNuovo - posProposto);
+        const overlay = document.createElement("div");
+        overlay.className = "modal-overlay";
+        overlay.id = "popupRipartizioneMisto";
+        overlay.style.zIndex = "10006";
+        overlay.dataset.obbligatorio = "true";
+        overlay.dataset.invioNonConferma = "true";
+        const modal = document.createElement("div");
+        modal.className = "modal-varianti";
+        modal.style.padding = "25px";
+        modal.style.maxWidth = "380px";
+        modal.innerHTML = `
+            <h3 style="margin-top:0;">💳 Pagamento misto</h3>
+            <p style="font-size:0.95em; margin-bottom:12px;">Il totale passa da <b>€ ${totalePrima.toFixed(2)}</b> a <b>€ ${totaleNuovo.toFixed(2)}</b>.<br>
+            Prima: contanti € ${contantiPrima.toFixed(2)} · POS € ${posPrima.toFixed(2)}.<br>Come è stato pagato adesso?</p>
+            <label style="display:block; font-weight:bold;">💵 Contanti</label>
+            <input type="number" id="mistoModContanti" step="0.01" min="0" value="${contantiProposti.toFixed(2)}" style="width:100%; padding:10px; margin:4px 0 10px; box-sizing:border-box; font-size:1.1em;">
+            <label style="display:block; font-weight:bold;">💳 POS</label>
+            <input type="number" id="mistoModPos" step="0.01" min="0" value="${posProposto.toFixed(2)}" style="width:100%; padding:10px; margin:4px 0 6px; box-sizing:border-box; font-size:1.1em;">
+            <div id="mistoModErrore" style="color:#d32f2f; font-weight:bold; min-height:1.3em; margin-bottom:8px;"></div>
+            <div class="modal-actions" style="display:flex; gap:10px;">
+                <button class="btn-chiudi" id="mistoModAnnulla" style="flex:1; margin:0;">Annulla</button>
+                <button class="btn-salva" id="mistoModConferma" style="flex:1; margin:0;">Conferma</button>
+            </div>`;
+        overlay.appendChild(modal);
+        document.body.appendChild(overlay);
+        const inC = modal.querySelector("#mistoModContanti"), inP = modal.querySelector("#mistoModPos"), err = modal.querySelector("#mistoModErrore");
+        // scrivendo un importo, l'altro si aggiorna da solo con la differenza
+        inC.addEventListener("input", () => { const v = parseFloat(inC.value); if (!isNaN(v)) inP.value = r2(Math.max(totaleNuovo - v, 0)).toFixed(2); });
+        inP.addEventListener("input", () => { const v = parseFloat(inP.value); if (!isNaN(v)) inC.value = r2(Math.max(totaleNuovo - v, 0)).toFixed(2); });
+        modal.querySelector("#mistoModAnnulla").onclick = () => { overlay.remove(); resolve(null); };
+        modal.querySelector("#mistoModConferma").onclick = () => {
+            const c = r2(parseFloat(inC.value)), p = r2(parseFloat(inP.value));
+            if (isNaN(c) || isNaN(p) || c < 0 || p < 0) { err.textContent = "Importi non validi."; return; }
+            if (Math.abs(r2(c + p) - totaleNuovo) > 0.009) { err.textContent = `Contanti + POS devono fare € ${totaleNuovo.toFixed(2)}.`; return; }
+            overlay.remove();
+            resolve({ contanti: c, pos: p });
+        };
+    });
+}
+function chiediValoreConPopup(titolo, messaggio, valoreDefault, callback) {
+    const overlay = document.createElement("div");
+    overlay.className = "modal-overlay";
+    overlay.style.zIndex = "10005";
+```
+
+### BUG-120 — Lista dei preordini in Admin: due aggiornamenti ravvicinati non disegnano più insieme "Nessun preordine" e le schede
+
+Dove: `preordini.js`, riga 243 (prima) → riga 251 (dopo)
+
+**Vecchio:**
+```js
+    const lista = document.getElementById("listaPreordiniAdmin");
+    if (!lista) return;
+    // salva sempre lo stato attuale
+    ultimiPreordini = data;
+    lista.innerHTML = "";
+
+    // Leggi impostazione asporto dal DB
+    const snapAsporto = await db.ref("impostazioni/asportoAbilitato").once("value");
+    const asportoAbilitato = snapAsporto.exists() && snapAsporto.val() === true;
+    
+    let ids = Object.keys(data || {});
+    if (window.settings.ordinaPreordini) {
+        ids.sort((a, b) => data[b].timestamp - data[a].timestamp); // nuovi prima
+```
+**Nuovo:**
+```js
+    const lista = document.getElementById("listaPreordiniAdmin");
+    if (!lista) return;
+    // salva sempre lo stato attuale
+    ultimiPreordini = data;
+    // BUG-120 (LAN-08): due aggiornamenti ravvicinati disegnavano insieme ("Nessun preordine" + le schede): vale solo l'ultimo
+    const mioDisegno = window.__disegnoPreordiniAdmin = (window.__disegnoPreordiniAdmin || 0) + 1;
+
+    // Leggi impostazione asporto dal DB
+    const snapAsporto = await db.ref("impostazioni/asportoAbilitato").once("value");
+    const asportoAbilitato = snapAsporto.exists() && snapAsporto.val() === true;
+    if (mioDisegno !== window.__disegnoPreordiniAdmin) return; // nel frattempo è arrivato un aggiornamento più nuovo
+    lista.innerHTML = "";
+    
+    let ids = Object.keys(data || {});
+    if (window.settings.ordinaPreordini) {
+        ids.sort((a, b) => data[b].timestamp - data[a].timestamp); // nuovi prima
+```
+
+### BUG-121 — Diete e allergeni [SG][SL][V][VG] anche sui monitor dei reparti
+
+Dove: `main/script.js`, riga 8055 (prima) → riga 8055 (dopo)
+
+**Vecchio:**
+```js
+                        textDiv.style.display = "flex";
+                        textDiv.style.flexDirection = "column";
+
+                        // 🔥 Usiamo nomePulito al posto di i.nome
+                        textDiv.innerHTML = `<span> ${i.quantita}x ${escapeHtml(nomePulito)}</span>${variantiHtml}`;
+
+                        if (i.note && i.note.trim() !== "") {
+                            textDiv.innerHTML += `<div style="margin-top:2px;"><small style="color:#d9534f; margin-left:10px;">📝 Note: ${escapeHtml(i.note)}</small></div>`;
+                        }
+```
+**Nuovo:**
+```js
+                        textDiv.style.display = "flex";
+                        textDiv.style.flexDirection = "column";
+
+                        // 🔥 Usiamo nomePulito al posto di i.nome
+                        // BUG-121 (MNU-03/04): diete e allergeni anche sui monitor dei reparti, in rosso come in Lista comande
+                        let tagDieta = "";
+                        if (i.tags) {
+                            if (i.tags.sg) tagDieta += "[SG]";
+                            if (i.tags.sl) tagDieta += "[SL]";
+                            if (i.tags.v) tagDieta += "[V]";
+                            if (i.tags.vg) tagDieta += "[VG]";
+                        }
+                        const tagDietaHtml = tagDieta ? ` <span style="color:#d32f2f; font-weight:900; font-size:0.95em;">${tagDieta}</span>` : "";
+                        textDiv.innerHTML = `<span> ${i.quantita}x ${escapeHtml(nomePulito)}${tagDietaHtml}</span>${variantiHtml}`;
+
+                        if (i.note && i.note.trim() !== "") {
+                            textDiv.innerHTML += `<div style="margin-top:2px;"><small style="color:#d9534f; margin-left:10px;">📝 Note: ${escapeHtml(i.note)}</small></div>`;
+                        }
+```
+
+### BUG-122 — Avviso in bacheca visibile subito simulando il reparto e nascosto tornando Admin
+
+Dove: `main/script.js`, riga 3613 (prima) → riga 3613 (dopo)
+
+**Vecchio:**
+```js
+    }
+
+    // INIZIALIZZA LA CHAT NELLA SCHERMATA SIMULATA
+    initChat();
+};
+
+function mostraAdminDaSimulazione() {
+    if (!checkOnline(true)) return;
+```
+**Nuovo:**
+```js
+    }
+
+    // INIZIALIZZA LA CHAT NELLA SCHERMATA SIMULATA
+    initChat();
+    // BUG-122 (BAC-06): l'avviso della bacheca per il reparto simulato compare subito
+    if (typeof initBachecaListener === "function") initBachecaListener();
+};
+
+function mostraAdminDaSimulazione() {
+    if (!checkOnline(true)) return;
+```
+
+Dove: `main/script.js`, riga 3660 (prima) → riga 3662 (dopo)
+
+**Vecchio:**
+```js
+    }
+
+    // RIATTIVA LA CHAT ADMIN
+    initChat();
+    
+    document.querySelector("#adminDiv .tabBtn:first-child").click();
+}
+// REGISTRAZIONE utenti da admin
+```
+**Nuovo:**
+```js
+    }
+
+    // RIATTIVA LA CHAT ADMIN
+    initChat();
+    // BUG-122: tornando Admin l'avviso del reparto simulato sparisce
+    const avvisoSimulato = document.getElementById("modalAvvisoGlobale");
+    if (avvisoSimulato) { avvisoSimulato.classList.add("hidden"); avvisoSimulato.style.display = "none"; }
+    if (typeof initBachecaListener === "function") initBachecaListener();
+    
+    document.querySelector("#adminDiv .tabBtn:first-child").click();
+}
+// REGISTRAZIONE utenti da admin
+```
+
+### BUG-123 — Fondo cassa e importo spese accettano la virgola con qualsiasi lingua del browser
+
+Dove: `index.html`, riga 940 (prima) → riga 940 (dopo)
+
+**Vecchio:**
+```html
+		                    <input type="text" id="spesaDescrizione" placeholder="Es. Ghiaccio, Bicchieri..." style="width: 100%; padding: 8px; border-radius: 6px; border: 1px solid #ccc;">
+		                </div>
+		                <div style="flex: 1; min-width: 100px;">
+		                    <label style="font-size: 0.9em; font-weight: bold;">Importo (€):</label>
+		                    <input type="number" id="spesaImporto" step="0.01" placeholder="0.00" style="width: 100%; padding: 8px; border-radius: 6px; border: 1px solid #ccc;">
+		                </div>
+		                <div style="flex: 2; min-width: 150px;">
+		                    <label style="font-size: 0.9em; font-weight: bold;">Pagato da chi:</label>
+		                    <input type="text" id="spesaPagatoDa" placeholder="Es. Mario Rossi" style="width: 100%; padding: 8px; border-radius: 6px; border: 1px solid #ccc;">
+```
+**Nuovo:**
+```html
+		                    <input type="text" id="spesaDescrizione" placeholder="Es. Ghiaccio, Bicchieri..." style="width: 100%; padding: 8px; border-radius: 6px; border: 1px solid #ccc;">
+		                </div>
+		                <div style="flex: 1; min-width: 100px;">
+		                    <label style="font-size: 0.9em; font-weight: bold;">Importo (€):</label>
+		                    <input type="text" inputmode="decimal" id="spesaImporto" placeholder="0,00" style="width: 100%; padding: 8px; border-radius: 6px; border: 1px solid #ccc;">
+		                </div>
+		                <div style="flex: 2; min-width: 150px;">
+		                    <label style="font-size: 0.9em; font-weight: bold;">Pagato da chi:</label>
+		                    <input type="text" id="spesaPagatoDa" placeholder="Es. Mario Rossi" style="width: 100%; padding: 8px; border-radius: 6px; border: 1px solid #ccc;">
+```
+
+Dove: `main/script.js`, riga 3340 (prima) → riga 3340 (dopo)
+
+**Vecchio:**
+```js
+            <h3 style="margin-bottom: 15px; color: #333;">Fondo Cassa Iniziale</h3>
+            <p style="font-size: 0.9em; color: #555; margin-bottom: 15px;">
+                ${forzaModifica ? "Modifica l'importo attuale o azzera il fondo." : "Inserisci l'importo di partenza presente in cassa per la giornata."}
+            </p>
+            <input type="number" step="0.01" id="inputFondoCassa" value="${fondoAttuale !== "" ? fondoAttuale : "50.00"}" 
+                   style="width: 100%; box-sizing: border-box; padding: 10px; margin-bottom: 20px; border: 1px solid #ccc; border-radius: 6px; font-size: 1.1rem; text-align: center;">
+            <div class="modal-actions">
+                ${forzaModifica ? `<button class="btn-chiudi" id="btnChiudiFondo">Annulla</button>` : ""}
+                <button class="btn-salva" id="btnSalvaFondo" style="${forzaModifica ? '' : 'width: 100%;'}">Conferma Fondo</button>
+```
+**Nuovo:**
+```js
+            <h3 style="margin-bottom: 15px; color: #333;">Fondo Cassa Iniziale</h3>
+            <p style="font-size: 0.9em; color: #555; margin-bottom: 15px;">
+                ${forzaModifica ? "Modifica l'importo attuale o azzera il fondo." : "Inserisci l'importo di partenza presente in cassa per la giornata."}
+            </p>
+            <input type="text" inputmode="decimal" id="inputFondoCassa" value="${fondoAttuale !== "" ? fondoAttuale : "50.00"}" 
+                   style="width: 100%; box-sizing: border-box; padding: 10px; margin-bottom: 20px; border: 1px solid #ccc; border-radius: 6px; font-size: 1.1rem; text-align: center;">
+            <div class="modal-actions">
+                ${forzaModifica ? `<button class="btn-chiudi" id="btnChiudiFondo">Annulla</button>` : ""}
+                <button class="btn-salva" id="btnSalvaFondo" style="${forzaModifica ? '' : 'width: 100%;'}">Conferma Fondo</button>
+```
+
+Dove: `main/script.js`, riga 3365 (prima) → riga 3365 (dopo)
+
+**Vecchio:**
+```js
+        }
+
+        // Tasto di salvataggio (usato sia dalla Cassa che dall'Admin)
+        document.getElementById("btnSalvaFondo").onclick = () => {
+            let valStr = document.getElementById("inputFondoCassa").value.replace(",", ".");
+            const fondo = parseFloat(valStr);
+            if (!isNaN(fondo) && fondo >= 0) {
+                db.ref("impostazioni/fondoCassa").set(fondo);
+				if (typeof logAttivita === "function") logAttivita(`Ha impostato il fondo cassa a €${fondo.toFixed(2)}`);
+                overlay.remove();
+```
+**Nuovo:**
+```js
+        }
+
+        // Tasto di salvataggio (usato sia dalla Cassa che dall'Admin)
+        document.getElementById("btnSalvaFondo").onclick = () => {
+            // BUG-123 (PAG-01): campo di testo con tastiera numerica → "80,50" vale 80,50 qualunque sia la lingua del browser
+            let valStr = document.getElementById("inputFondoCassa").value.trim().replace(",", ".");
+            const fondo = valStr === "" ? NaN : Number(valStr);
+            if (!isNaN(fondo) && fondo >= 0) {
+                db.ref("impostazioni/fondoCassa").set(fondo);
+				if (typeof logAttivita === "function") logAttivita(`Ha impostato il fondo cassa a €${fondo.toFixed(2)}`);
+                overlay.remove();
+```
+
+Dove: `main/script.js`, riga 15358 (prima) → riga 15359 (dopo)
+
+**Vecchio:**
+```js
+}
+
+window.aggiungiSpesa = function() {
+    const desc = document.getElementById("spesaDescrizione").value.trim();
+    const importoStr = document.getElementById("spesaImporto").value.replace(",", ".");
+    const importo = parseFloat(importoStr);
+    const pagatoDa = document.getElementById("spesaPagatoDa").value.trim();
+    const daRimborsare = document.getElementById("spesaDaRimborsare").checked;
+
+    if (!desc || isNaN(importo) || importo <= 0 || !pagatoDa) {
+```
+**Nuovo:**
+```js
+}
+
+window.aggiungiSpesa = function() {
+    const desc = document.getElementById("spesaDescrizione").value.trim();
+    // BUG-123 (SPE-07): campo di testo con tastiera numerica → "12,50" vale 12,50 qualunque sia la lingua del browser
+    const importoStr = document.getElementById("spesaImporto").value.trim().replace(",", ".");
+    const importo = importoStr === "" ? NaN : Number(importoStr);
+    const pagatoDa = document.getElementById("spesaPagatoDa").value.trim();
+    const daRimborsare = document.getElementById("spesaDaRimborsare").checked;
+
+    if (!desc || isNaN(importo) || importo <= 0 || !pagatoDa) {
+```
+
+### BUG-124 — Pagina cliente: nel riepilogo prima dell'invio nome, note, telefono, indirizzo e tavolo del link sono testo (non HTML)
+
+Dove: `preordini.js`, riga 1619 (prima) → riga 1619 (dopo)
+
+**Vecchio:**
+```js
+        } catch (e) { console.warn("Controllo menu prima dell'invio non riuscito", e); }
+        if (!haSoldiGiusti && (isNaN(restoRichiesto) || restoRichiesto <= 0)) { notifypreordini("⚠ Devi indicare soldi giusti o il resto!", "warn"); return; }
+
+        // ================= POPUP DI RIEPILOGO =================
+        let html = `<p><b>Nome:</b> ${nome}</p>`;
+        if (window.currentPreorderMode === "deliveroo") {
+            html += `<p><b>Telefono:</b> ${document.getElementById("telefonoCliente").value}</p>`;
+            html += `<p><b>Indirizzo:</b> ${document.getElementById("posizioneCliente").value}</p>`;
+            html += `<p><b>Consegna per le:</b> ${document.getElementById("orarioConsegnaCliente").value}</p>`;
+        } else if (window.currentPreorderMode === "sanmatteo") {
+            html += `<p><b>Telefono:</b> ${document.getElementById("telefonoCliente").value}</p>`;
+            html += `<p><b>Postazione:</b> ${document.getElementById("posizioneCliente").value}</p>`;
+            html += `<p><b>Orario:</b> ${document.getElementById("orarioConsegnaCliente").value}</p>`;
+        } else if (window.currentPreorderMode === "tavolo") {
+            const urlP = new URLSearchParams(window.location.search);
+            html += `<p><b>Tavolo:</b> ${urlP.get('t')}</p>`;
+        }
+        if (!telefonoRichiestoDallaModalita() && window.settings.preordiniRichiediInfo === true) {
+            html += `<p><b>Telefono:</b> ${escapeHtml(telValue)}</p>`; // BUG-61
+        }
+
+        html += `<hr><h3>Piatti</h3>`;
+        piatti.forEach(p => { html += `<div>${p.quantita}× ${p.nome} — €${p.prezzo.toFixed(2)}</div>`; });
+        html += `<hr><p><b>Totale: €${totale.toFixed(2)}</b></p>`;
+        if (note) html += `<p><i>Note: ${note}</i></p>`;
+        if (restoRichiesto > 0) html += `<p>Resto richiesto: €${restoRichiesto}</p>`;
+
+        document.getElementById("popupRiepilogoContenuto").innerHTML = html;
+        document.getElementById("popupRiepilogo").classList.remove("hidden");
+```
+**Nuovo:**
+```js
+        } catch (e) { console.warn("Controllo menu prima dell'invio non riuscito", e); }
+        if (!haSoldiGiusti && (isNaN(restoRichiesto) || restoRichiesto <= 0)) { notifypreordini("⚠ Devi indicare soldi giusti o il resto!", "warn"); return; }
+
+        // ================= POPUP DI RIEPILOGO =================
+        let html = `<p><b>Nome:</b> ${escapeHtml(nome)}</p>`; // BUG-124: nel riepilogo i testi scritti dal cliente (e il tavolo del link) restano testo
+        if (window.currentPreorderMode === "deliveroo") {
+            html += `<p><b>Telefono:</b> ${escapeHtml(document.getElementById("telefonoCliente").value)}</p>`;
+            html += `<p><b>Indirizzo:</b> ${escapeHtml(document.getElementById("posizioneCliente").value)}</p>`;
+            html += `<p><b>Consegna per le:</b> ${escapeHtml(document.getElementById("orarioConsegnaCliente").value)}</p>`;
+        } else if (window.currentPreorderMode === "sanmatteo") {
+            html += `<p><b>Telefono:</b> ${escapeHtml(document.getElementById("telefonoCliente").value)}</p>`;
+            html += `<p><b>Postazione:</b> ${escapeHtml(document.getElementById("posizioneCliente").value)}</p>`;
+            html += `<p><b>Orario:</b> ${escapeHtml(document.getElementById("orarioConsegnaCliente").value)}</p>`;
+        } else if (window.currentPreorderMode === "tavolo") {
+            const urlP = new URLSearchParams(window.location.search);
+            html += `<p><b>Tavolo:</b> ${escapeHtml(urlP.get('t'))}</p>`;
+        }
+        if (!telefonoRichiestoDallaModalita() && window.settings.preordiniRichiediInfo === true) {
+            html += `<p><b>Telefono:</b> ${escapeHtml(telValue)}</p>`; // BUG-61
+        }
+
+        html += `<hr><h3>Piatti</h3>`;
+        piatti.forEach(p => { html += `<div>${p.quantita}× ${escapeHtml(p.nome)} — €${p.prezzo.toFixed(2)}</div>`; });
+        html += `<hr><p><b>Totale: €${totale.toFixed(2)}</b></p>`;
+        if (note) html += `<p><i>Note: ${escapeHtml(note)}</i></p>`;
+        if (restoRichiesto > 0) html += `<p>Resto richiesto: €${restoRichiesto}</p>`;
+
+        document.getElementById("popupRiepilogoContenuto").innerHTML = html;
+        document.getElementById("popupRiepilogo").classList.remove("hidden");
+```
+
+### BUG-125 — Pagina cliente: menu combo scontato, lo sconto non viene più applicato due volte nel carrello
+
+Dove: `preordini.js`, riga 2539 (prima) → riga 2539 (dopo)
+
+**Vecchio:**
+```js
+                    tags: c.tags || {}
+                });
+            });
+
+            const prezzoBaseScontato = calcolaPrezzoConScontoPerPiattoSingolo(piattoCombo); 
+
+            // Inseriamo il piatto combo configurato nel carrello dei preordini
+            carrelloCliente.push({
+                id: piattoCombo.id || statoComboCliente.piattoId,
+```
+**Nuovo:**
+```js
+                    tags: c.tags || {}
+                });
+            });
+
+            // BUG-125: nel carrello va il prezzo PURO del menu (come nell'aggiunta rapida): lo sconto lo applica
+    // calcolaPrezzoConScontoPerPiatto leggendo "sconto". Prima il prezzo era già scontato e lo sconto veniva applicato due volte.
+    const prezzoBaseScontato = Number(piattoCombo.prezzo) || 0; 
+
+            // Inseriamo il piatto combo configurato nel carrello dei preordini
+            carrelloCliente.push({
+                id: piattoCombo.id || statoComboCliente.piattoId,
+```
+
+### SIC-16 — Regole del database: ogni reparto può cambiare solo lo stato del proprio reparto sulle comande
+
+Dove: `firebase-rules-corrette.json`, riga 1 (prima) → riga 1 (dopo)
+
+**Vecchio:**
+```json
+{
+  "rules": {
+    ".read": "auth != null && root.child('utenti').child(auth.uid).child('ruolo').val() === 'admin'",
+    ".write": "auth != null && root.child('utenti').child(auth.uid).child('ruolo').val() === 'admin'",
+
+    "comande": {
+      ".read": true,
+      ".write": "auth != null && (root.child('utenti').child(auth.uid).child('approvato').val() === true || root.child('utenti').child(auth.uid).child('ruolo').val() === 'admin')",
+      ".indexOn": "numero"
+    },
+    "statistiche_tempi_prodotti": {
+      ".read": "auth != null",
+      ".write": "auth != null && root.child('utenti').child(auth.uid).child('approvato').val() === true",
+```
+**Nuovo:**
+```json
+{
+  "rules": {
+    ".read": "auth != null && root.child('utenti').child(auth.uid).child('ruolo').val() === 'admin'",
+    ".write": "auth != null && root.child('utenti').child(auth.uid).child('ruolo').val() === 'admin'",
+    "comande": {
+      ".read": true,
+      ".indexOn": "numero",
+      ".write": "auth != null && (root.child('utenti').child(auth.uid).child('ruolo').val() === 'admin' || (root.child('utenti').child(auth.uid).child('approvato').val() === true && root.child('utenti').child(auth.uid).child('ruolo').val() === 'cassa'))",
+      "$id": {
+        "statoCucina": {
+          ".write": "auth != null && root.child('utenti').child(auth.uid).child('approvato').val() === true && data.parent().exists() && (root.child('utenti').child(auth.uid).child('ruolo').val() === 'cucina' || (root.child('utenti').child(auth.uid).child('ruolo').val() === 'snack' && root.child('impostazioni/snackAbilitato').val() !== true && root.child('impostazioni/snackAbilitato').val() !== 'true') || (root.child('utenti').child(auth.uid).child('ruolo').val() === 'extra1' && root.child('impostazioni/extra1Abilitato').val() !== true && root.child('impostazioni/extra1Abilitato').val() !== 'true') || (root.child('utenti').child(auth.uid).child('ruolo').val() === 'extra2' && root.child('impostazioni/extra2Abilitato').val() !== true && root.child('impostazioni/extra2Abilitato').val() !== 'true') || (root.child('utenti').child(auth.uid).child('ruolo').val() === 'extra3' && root.child('impostazioni/extra3Abilitato').val() !== true && root.child('impostazioni/extra3Abilitato').val() !== 'true'))"
+        },
+        "timestampFine_cucina": {
+          ".write": "auth != null && root.child('utenti').child(auth.uid).child('approvato').val() === true && data.parent().exists() && (root.child('utenti').child(auth.uid).child('ruolo').val() === 'cucina' || (root.child('utenti').child(auth.uid).child('ruolo').val() === 'snack' && root.child('impostazioni/snackAbilitato').val() !== true && root.child('impostazioni/snackAbilitato').val() !== 'true') || (root.child('utenti').child(auth.uid).child('ruolo').val() === 'extra1' && root.child('impostazioni/extra1Abilitato').val() !== true && root.child('impostazioni/extra1Abilitato').val() !== 'true') || (root.child('utenti').child(auth.uid).child('ruolo').val() === 'extra2' && root.child('impostazioni/extra2Abilitato').val() !== true && root.child('impostazioni/extra2Abilitato').val() !== 'true') || (root.child('utenti').child(auth.uid).child('ruolo').val() === 'extra3' && root.child('impostazioni/extra3Abilitato').val() !== true && root.child('impostazioni/extra3Abilitato').val() !== 'true'))"
+        },
+        "statoBere": {
+          ".write": "auth != null && root.child('utenti').child(auth.uid).child('approvato').val() === true && data.parent().exists() && (root.child('utenti').child(auth.uid).child('ruolo').val() === 'bere' || (root.child('utenti').child(auth.uid).child('ruolo').val() === 'snack' && root.child('impostazioni/snackAbilitato').val() !== true && root.child('impostazioni/snackAbilitato').val() !== 'true') || (root.child('utenti').child(auth.uid).child('ruolo').val() === 'extra1' && root.child('impostazioni/extra1Abilitato').val() !== true && root.child('impostazioni/extra1Abilitato').val() !== 'true') || (root.child('utenti').child(auth.uid).child('ruolo').val() === 'extra2' && root.child('impostazioni/extra2Abilitato').val() !== true && root.child('impostazioni/extra2Abilitato').val() !== 'true') || (root.child('utenti').child(auth.uid).child('ruolo').val() === 'extra3' && root.child('impostazioni/extra3Abilitato').val() !== true && root.child('impostazioni/extra3Abilitato').val() !== 'true'))"
+        },
+        "timestampFine_bere": {
+          ".write": "auth != null && root.child('utenti').child(auth.uid).child('approvato').val() === true && data.parent().exists() && (root.child('utenti').child(auth.uid).child('ruolo').val() === 'bere' || (root.child('utenti').child(auth.uid).child('ruolo').val() === 'snack' && root.child('impostazioni/snackAbilitato').val() !== true && root.child('impostazioni/snackAbilitato').val() !== 'true') || (root.child('utenti').child(auth.uid).child('ruolo').val() === 'extra1' && root.child('impostazioni/extra1Abilitato').val() !== true && root.child('impostazioni/extra1Abilitato').val() !== 'true') || (root.child('utenti').child(auth.uid).child('ruolo').val() === 'extra2' && root.child('impostazioni/extra2Abilitato').val() !== true && root.child('impostazioni/extra2Abilitato').val() !== 'true') || (root.child('utenti').child(auth.uid).child('ruolo').val() === 'extra3' && root.child('impostazioni/extra3Abilitato').val() !== true && root.child('impostazioni/extra3Abilitato').val() !== 'true'))"
+        },
+        "statoSnack": {
+          ".write": "auth != null && root.child('utenti').child(auth.uid).child('approvato').val() === true && data.parent().exists() && (root.child('utenti').child(auth.uid).child('ruolo').val() === 'snack' || (root.child('utenti').child(auth.uid).child('ruolo').val() === 'snack' && root.child('impostazioni/snackAbilitato').val() !== true && root.child('impostazioni/snackAbilitato').val() !== 'true') || (root.child('utenti').child(auth.uid).child('ruolo').val() === 'extra1' && root.child('impostazioni/extra1Abilitato').val() !== true && root.child('impostazioni/extra1Abilitato').val() !== 'true') || (root.child('utenti').child(auth.uid).child('ruolo').val() === 'extra2' && root.child('impostazioni/extra2Abilitato').val() !== true && root.child('impostazioni/extra2Abilitato').val() !== 'true') || (root.child('utenti').child(auth.uid).child('ruolo').val() === 'extra3' && root.child('impostazioni/extra3Abilitato').val() !== true && root.child('impostazioni/extra3Abilitato').val() !== 'true'))"
+        },
+        "timestampFine_snack": {
+          ".write": "auth != null && root.child('utenti').child(auth.uid).child('approvato').val() === true && data.parent().exists() && (root.child('utenti').child(auth.uid).child('ruolo').val() === 'snack' || (root.child('utenti').child(auth.uid).child('ruolo').val() === 'snack' && root.child('impostazioni/snackAbilitato').val() !== true && root.child('impostazioni/snackAbilitato').val() !== 'true') || (root.child('utenti').child(auth.uid).child('ruolo').val() === 'extra1' && root.child('impostazioni/extra1Abilitato').val() !== true && root.child('impostazioni/extra1Abilitato').val() !== 'true') || (root.child('utenti').child(auth.uid).child('ruolo').val() === 'extra2' && root.child('impostazioni/extra2Abilitato').val() !== true && root.child('impostazioni/extra2Abilitato').val() !== 'true') || (root.child('utenti').child(auth.uid).child('ruolo').val() === 'extra3' && root.child('impostazioni/extra3Abilitato').val() !== true && root.child('impostazioni/extra3Abilitato').val() !== 'true'))"
+        },
+        "statoExtra1": {
+          ".write": "auth != null && root.child('utenti').child(auth.uid).child('approvato').val() === true && data.parent().exists() && (root.child('utenti').child(auth.uid).child('ruolo').val() === 'extra1' || (root.child('utenti').child(auth.uid).child('ruolo').val() === 'snack' && root.child('impostazioni/snackAbilitato').val() !== true && root.child('impostazioni/snackAbilitato').val() !== 'true') || (root.child('utenti').child(auth.uid).child('ruolo').val() === 'extra1' && root.child('impostazioni/extra1Abilitato').val() !== true && root.child('impostazioni/extra1Abilitato').val() !== 'true') || (root.child('utenti').child(auth.uid).child('ruolo').val() === 'extra2' && root.child('impostazioni/extra2Abilitato').val() !== true && root.child('impostazioni/extra2Abilitato').val() !== 'true') || (root.child('utenti').child(auth.uid).child('ruolo').val() === 'extra3' && root.child('impostazioni/extra3Abilitato').val() !== true && root.child('impostazioni/extra3Abilitato').val() !== 'true'))"
+        },
+        "timestampFine_extra1": {
+          ".write": "auth != null && root.child('utenti').child(auth.uid).child('approvato').val() === true && data.parent().exists() && (root.child('utenti').child(auth.uid).child('ruolo').val() === 'extra1' || (root.child('utenti').child(auth.uid).child('ruolo').val() === 'snack' && root.child('impostazioni/snackAbilitato').val() !== true && root.child('impostazioni/snackAbilitato').val() !== 'true') || (root.child('utenti').child(auth.uid).child('ruolo').val() === 'extra1' && root.child('impostazioni/extra1Abilitato').val() !== true && root.child('impostazioni/extra1Abilitato').val() !== 'true') || (root.child('utenti').child(auth.uid).child('ruolo').val() === 'extra2' && root.child('impostazioni/extra2Abilitato').val() !== true && root.child('impostazioni/extra2Abilitato').val() !== 'true') || (root.child('utenti').child(auth.uid).child('ruolo').val() === 'extra3' && root.child('impostazioni/extra3Abilitato').val() !== true && root.child('impostazioni/extra3Abilitato').val() !== 'true'))"
+        },
+        "statoExtra2": {
+          ".write": "auth != null && root.child('utenti').child(auth.uid).child('approvato').val() === true && data.parent().exists() && (root.child('utenti').child(auth.uid).child('ruolo').val() === 'extra2' || (root.child('utenti').child(auth.uid).child('ruolo').val() === 'snack' && root.child('impostazioni/snackAbilitato').val() !== true && root.child('impostazioni/snackAbilitato').val() !== 'true') || (root.child('utenti').child(auth.uid).child('ruolo').val() === 'extra1' && root.child('impostazioni/extra1Abilitato').val() !== true && root.child('impostazioni/extra1Abilitato').val() !== 'true') || (root.child('utenti').child(auth.uid).child('ruolo').val() === 'extra2' && root.child('impostazioni/extra2Abilitato').val() !== true && root.child('impostazioni/extra2Abilitato').val() !== 'true') || (root.child('utenti').child(auth.uid).child('ruolo').val() === 'extra3' && root.child('impostazioni/extra3Abilitato').val() !== true && root.child('impostazioni/extra3Abilitato').val() !== 'true'))"
+        },
+        "timestampFine_extra2": {
+          ".write": "auth != null && root.child('utenti').child(auth.uid).child('approvato').val() === true && data.parent().exists() && (root.child('utenti').child(auth.uid).child('ruolo').val() === 'extra2' || (root.child('utenti').child(auth.uid).child('ruolo').val() === 'snack' && root.child('impostazioni/snackAbilitato').val() !== true && root.child('impostazioni/snackAbilitato').val() !== 'true') || (root.child('utenti').child(auth.uid).child('ruolo').val() === 'extra1' && root.child('impostazioni/extra1Abilitato').val() !== true && root.child('impostazioni/extra1Abilitato').val() !== 'true') || (root.child('utenti').child(auth.uid).child('ruolo').val() === 'extra2' && root.child('impostazioni/extra2Abilitato').val() !== true && root.child('impostazioni/extra2Abilitato').val() !== 'true') || (root.child('utenti').child(auth.uid).child('ruolo').val() === 'extra3' && root.child('impostazioni/extra3Abilitato').val() !== true && root.child('impostazioni/extra3Abilitato').val() !== 'true'))"
+        },
+        "statoExtra3": {
+          ".write": "auth != null && root.child('utenti').child(auth.uid).child('approvato').val() === true && data.parent().exists() && (root.child('utenti').child(auth.uid).child('ruolo').val() === 'extra3' || (root.child('utenti').child(auth.uid).child('ruolo').val() === 'snack' && root.child('impostazioni/snackAbilitato').val() !== true && root.child('impostazioni/snackAbilitato').val() !== 'true') || (root.child('utenti').child(auth.uid).child('ruolo').val() === 'extra1' && root.child('impostazioni/extra1Abilitato').val() !== true && root.child('impostazioni/extra1Abilitato').val() !== 'true') || (root.child('utenti').child(auth.uid).child('ruolo').val() === 'extra2' && root.child('impostazioni/extra2Abilitato').val() !== true && root.child('impostazioni/extra2Abilitato').val() !== 'true') || (root.child('utenti').child(auth.uid).child('ruolo').val() === 'extra3' && root.child('impostazioni/extra3Abilitato').val() !== true && root.child('impostazioni/extra3Abilitato').val() !== 'true'))"
+        },
+        "timestampFine_extra3": {
+          ".write": "auth != null && root.child('utenti').child(auth.uid).child('approvato').val() === true && data.parent().exists() && (root.child('utenti').child(auth.uid).child('ruolo').val() === 'extra3' || (root.child('utenti').child(auth.uid).child('ruolo').val() === 'snack' && root.child('impostazioni/snackAbilitato').val() !== true && root.child('impostazioni/snackAbilitato').val() !== 'true') || (root.child('utenti').child(auth.uid).child('ruolo').val() === 'extra1' && root.child('impostazioni/extra1Abilitato').val() !== true && root.child('impostazioni/extra1Abilitato').val() !== 'true') || (root.child('utenti').child(auth.uid).child('ruolo').val() === 'extra2' && root.child('impostazioni/extra2Abilitato').val() !== true && root.child('impostazioni/extra2Abilitato').val() !== 'true') || (root.child('utenti').child(auth.uid).child('ruolo').val() === 'extra3' && root.child('impostazioni/extra3Abilitato').val() !== true && root.child('impostazioni/extra3Abilitato').val() !== 'true'))"
+        },
+        "spunte": {
+          "$statoKey": {
+            ".write": "auth != null && root.child('utenti').child(auth.uid).child('approvato').val() === true && root.child('comande').child($id).exists() && (($statoKey === 'statoCucina' && (root.child('utenti').child(auth.uid).child('ruolo').val() === 'cucina' || (root.child('utenti').child(auth.uid).child('ruolo').val() === 'snack' && root.child('impostazioni/snackAbilitato').val() !== true && root.child('impostazioni/snackAbilitato').val() !== 'true') || (root.child('utenti').child(auth.uid).child('ruolo').val() === 'extra1' && root.child('impostazioni/extra1Abilitato').val() !== true && root.child('impostazioni/extra1Abilitato').val() !== 'true') || (root.child('utenti').child(auth.uid).child('ruolo').val() === 'extra2' && root.child('impostazioni/extra2Abilitato').val() !== true && root.child('impostazioni/extra2Abilitato').val() !== 'true') || (root.child('utenti').child(auth.uid).child('ruolo').val() === 'extra3' && root.child('impostazioni/extra3Abilitato').val() !== true && root.child('impostazioni/extra3Abilitato').val() !== 'true'))) || ($statoKey === 'statoBere' && (root.child('utenti').child(auth.uid).child('ruolo').val() === 'bere' || (root.child('utenti').child(auth.uid).child('ruolo').val() === 'snack' && root.child('impostazioni/snackAbilitato').val() !== true && root.child('impostazioni/snackAbilitato').val() !== 'true') || (root.child('utenti').child(auth.uid).child('ruolo').val() === 'extra1' && root.child('impostazioni/extra1Abilitato').val() !== true && root.child('impostazioni/extra1Abilitato').val() !== 'true') || (root.child('utenti').child(auth.uid).child('ruolo').val() === 'extra2' && root.child('impostazioni/extra2Abilitato').val() !== true && root.child('impostazioni/extra2Abilitato').val() !== 'true') || (root.child('utenti').child(auth.uid).child('ruolo').val() === 'extra3' && root.child('impostazioni/extra3Abilitato').val() !== true && root.child('impostazioni/extra3Abilitato').val() !== 'true'))) || ($statoKey === 'statoSnack' && (root.child('utenti').child(auth.uid).child('ruolo').val() === 'snack' || (root.child('utenti').child(auth.uid).child('ruolo').val() === 'snack' && root.child('impostazioni/snackAbilitato').val() !== true && root.child('impostazioni/snackAbilitato').val() !== 'true') || (root.child('utenti').child(auth.uid).child('ruolo').val() === 'extra1' && root.child('impostazioni/extra1Abilitato').val() !== true && root.child('impostazioni/extra1Abilitato').val() !== 'true') || (root.child('utenti').child(auth.uid).child('ruolo').val() === 'extra2' && root.child('impostazioni/extra2Abilitato').val() !== true && root.child('impostazioni/extra2Abilitato').val() !== 'true') || (root.child('utenti').child(auth.uid).child('ruolo').val() === 'extra3' && root.child('impostazioni/extra3Abilitato').val() !== true && root.child('impostazioni/extra3Abilitato').val() !== 'true'))) || ($statoKey === 'statoExtra1' && (root.child('utenti').child(auth.uid).child('ruolo').val() === 'extra1' || (root.child('utenti').child(auth.uid).child('ruolo').val() === 'snack' && root.child('impostazioni/snackAbilitato').val() !== true && root.child('impostazioni/snackAbilitato').val() !== 'true') || (root.child('utenti').child(auth.uid).child('ruolo').val() === 'extra1' && root.child('impostazioni/extra1Abilitato').val() !== true && root.child('impostazioni/extra1Abilitato').val() !== 'true') || (root.child('utenti').child(auth.uid).child('ruolo').val() === 'extra2' && root.child('impostazioni/extra2Abilitato').val() !== true && root.child('impostazioni/extra2Abilitato').val() !== 'true') || (root.child('utenti').child(auth.uid).child('ruolo').val() === 'extra3' && root.child('impostazioni/extra3Abilitato').val() !== true && root.child('impostazioni/extra3Abilitato').val() !== 'true'))) || ($statoKey === 'statoExtra2' && (root.child('utenti').child(auth.uid).child('ruolo').val() === 'extra2' || (root.child('utenti').child(auth.uid).child('ruolo').val() === 'snack' && root.child('impostazioni/snackAbilitato').val() !== true && root.child('impostazioni/snackAbilitato').val() !== 'true') || (root.child('utenti').child(auth.uid).child('ruolo').val() === 'extra1' && root.child('impostazioni/extra1Abilitato').val() !== true && root.child('impostazioni/extra1Abilitato').val() !== 'true') || (root.child('utenti').child(auth.uid).child('ruolo').val() === 'extra2' && root.child('impostazioni/extra2Abilitato').val() !== true && root.child('impostazioni/extra2Abilitato').val() !== 'true') || (root.child('utenti').child(auth.uid).child('ruolo').val() === 'extra3' && root.child('impostazioni/extra3Abilitato').val() !== true && root.child('impostazioni/extra3Abilitato').val() !== 'true'))) || ($statoKey === 'statoExtra3' && (root.child('utenti').child(auth.uid).child('ruolo').val() === 'extra3' || (root.child('utenti').child(auth.uid).child('ruolo').val() === 'snack' && root.child('impostazioni/snackAbilitato').val() !== true && root.child('impostazioni/snackAbilitato').val() !== 'true') || (root.child('utenti').child(auth.uid).child('ruolo').val() === 'extra1' && root.child('impostazioni/extra1Abilitato').val() !== true && root.child('impostazioni/extra1Abilitato').val() !== 'true') || (root.child('utenti').child(auth.uid).child('ruolo').val() === 'extra2' && root.child('impostazioni/extra2Abilitato').val() !== true && root.child('impostazioni/extra2Abilitato').val() !== 'true') || (root.child('utenti').child(auth.uid).child('ruolo').val() === 'extra3' && root.child('impostazioni/extra3Abilitato').val() !== true && root.child('impostazioni/extra3Abilitato').val() !== 'true'))))"
+          }
+        },
+        "completataGlobale": {
+          ".write": "auth != null && root.child('utenti').child(auth.uid).child('approvato').val() === true && data.parent().exists()"
+        },
+        "terminataIl": {
+          ".write": "auth != null && root.child('utenti').child(auth.uid).child('approvato').val() === true && data.parent().exists()"
+        }
+      }
+    },
+    "statistiche_tempi_prodotti": {
+      ".read": "auth != null",
+      ".write": "auth != null && root.child('utenti').child(auth.uid).child('approvato').val() === true",
+```
+
+Dove: `firebase-rules-corrette.json`, riga 94 (prima) → riga 142 (dopo)
+
+**Vecchio:**
+```json
+    "system_logs": {
+      ".read": "root.child('utenti').child(auth.uid).child('ruolo').val() === 'admin'",
+      ".write": "auth != null",
+      ".indexOn": "timestamp"
+    }
+  }
+}
+```
+**Nuovo:**
+```json
+    "system_logs": {
+      ".read": "root.child('utenti').child(auth.uid).child('ruolo').val() === 'admin'",
+      ".write": "auth != null",
+      ".indexOn": "timestamp"
+    },
+    "numeriComande": {
+      ".read": "auth != null",
+      ".write": "auth != null && (root.child('utenti').child(auth.uid).child('ruolo').val() === 'admin' || (root.child('utenti').child(auth.uid).child('approvato').val() === true && root.child('utenti').child(auth.uid).child('ruolo').val() === 'cassa'))"
+    }
+  }
+}
+```
+
+### UI-01 — Leggibilità dei temi: testi e bottoni con contrasto sufficiente in tutti i temi
+
+Dove: `index.html`, riga 173 (prima) → riga 173 (dopo)
+
+**Vecchio:**
+```html
+		<div id="aggiungiComandaTab" class="tabContent active">
+		    <div style="display:flex; gap:20px; flex-wrap: wrap;">
+		        
+                <div style="flex:1; background: #fff; padding: 20px; border-radius: 10px; box-shadow: 0 2px 10px rgba(0,0,0,0.1); border-top: 5px solid #8BC34A;">
+		            <h3 style="margin-top:0; color: #8BC34A; border-bottom: 2px solid #eee; padding-bottom: 10px;">🛒 Comanda Corrente</h3>
+		            <span id="labelNumeroLettera">Numero e Lettera Comanda:</span> 
+		            <input type="number" id="numComanda" min="1" style="width:60px; padding: 6px; border-radius: 6px; border: 1px solid #ccc;">
+		            <input type="text" id="letteraComanda" maxlength="1" style="width:40px; padding: 6px; border-radius: 6px; border: 1px solid #ccc;" pattern="[A-Za-z]"><br><br>
+```
+**Nuovo:**
+```html
+		<div id="aggiungiComandaTab" class="tabContent active">
+		    <div style="display:flex; gap:20px; flex-wrap: wrap;">
+		        
+                <div style="flex:1; background: #fff; padding: 20px; border-radius: 10px; box-shadow: 0 2px 10px rgba(0,0,0,0.1); border-top: 5px solid #8BC34A;">
+		            <h3 style="margin-top:0; color: #558B2F; border-bottom: 2px solid #eee; padding-bottom: 10px;">🛒 Comanda Corrente</h3><!-- UI-01: prima #8BC34A, poco leggibile sul bianco -->
+		            <span id="labelNumeroLettera">Numero e Lettera Comanda:</span> 
+		            <input type="number" id="numComanda" min="1" style="width:60px; padding: 6px; border-radius: 6px; border: 1px solid #ccc;">
+		            <input type="text" id="letteraComanda" maxlength="1" style="width:40px; padding: 6px; border-radius: 6px; border: 1px solid #ccc;" pattern="[A-Za-z]"><br><br>
+```
+
+Dove: `index.html`, riga 356 (prima) → riga 356 (dopo)
+
+**Vecchio:**
+```html
+
+		<div id="daFareTab" class="tabContent active">
+			<div style="background: #fff; padding: 20px; border-radius: 10px; box-shadow: 0 2px 10px rgba(0,0,0,0.1); border-top: 5px solid #FF9800;">
+				<div style="display:flex; justify-content:space-between; align-items:center; border-bottom: 2px solid #eee; padding-bottom:10px; margin-bottom:15px; flex-wrap: wrap; gap: 10px;">
+					<h3 style="margin:0; color: #FF9800; font-size: 1.3em;">🍳 Comande da Preparare (<span id="conteggioCucina">0</span>)</h3>
+					<div style="display:flex; gap:10px; align-items:center;">
+				        <button class="btn-sommario" onclick="apriVistaSommario('cucina')">🍳 VISTA SOMMARIO</button>
+						<button class="btn-sommario" onclick="apriPopupScarti('cucina')" style="background-color:#d32f2f;">🗑️ SCARTI</button>
+				        <button id="btnChiudiServizio_cucina" class="btn-sommario" style="display:none;">🛑 CHIUDI CUCINA</button>
+```
+**Nuovo:**
+```html
+
+		<div id="daFareTab" class="tabContent active">
+			<div style="background: #fff; padding: 20px; border-radius: 10px; box-shadow: 0 2px 10px rgba(0,0,0,0.1); border-top: 5px solid #FF9800;">
+				<div style="display:flex; justify-content:space-between; align-items:center; border-bottom: 2px solid #eee; padding-bottom:10px; margin-bottom:15px; flex-wrap: wrap; gap: 10px;">
+					<h3 style="margin:0; color: #E65100; font-size: 1.3em;">🍳 Comande da Preparare (<span id="conteggioCucina">0</span>)</h3>
+					<div style="display:flex; gap:10px; align-items:center;">
+				        <button class="btn-sommario" onclick="apriVistaSommario('cucina')">🍳 VISTA SOMMARIO</button>
+						<button class="btn-sommario" onclick="apriPopupScarti('cucina')" style="background-color:#d32f2f;">🗑️ SCARTI</button>
+				        <button id="btnChiudiServizio_cucina" class="btn-sommario" style="display:none;">🛑 CHIUDI CUCINA</button>
+```
+
+Dove: `index.html`, riga 492 (prima) → riga 492 (dopo)
+
+**Vecchio:**
+```html
+
+		<div id="daSnackTab" class="tabContent active">
+			<div style="background: #fff; padding: 20px; border-radius: 10px; box-shadow: 0 2px 10px rgba(0,0,0,0.1); border-top: 5px solid #FF5722;">
+				<div style="display:flex; justify-content:space-between; align-items:center; border-bottom: 2px solid #eee; padding-bottom:10px; margin-bottom:15px; flex-wrap: wrap; gap: 10px;">
+					<h3 style="margin:0; color: #FF5722; font-size: 1.3em;">🍟 Comande da Preparare (<span id="conteggioSnack">0</span>)</h3>
+					
+					<div style="display:flex; gap:10px; align-items:center;">
+				       <button class="btn-sommario" onclick="apriVistaSommario('snack')" style="background-color:#FF5722;">🍟 VISTA SOMMARIO</button>
+						<button class="btn-sommario" onclick="apriPopupScarti('snack')" style="background-color:#d32f2f;">🗑️ SCARTI</button>
+				        <button id="btnChiudiServizio_snack" class="btn-sommario" style="display:none;">🛑 CHIUDI SNACK </button>
+				    </div>
+				</div>
+```
+**Nuovo:**
+```html
+
+		<div id="daSnackTab" class="tabContent active">
+			<div style="background: #fff; padding: 20px; border-radius: 10px; box-shadow: 0 2px 10px rgba(0,0,0,0.1); border-top: 5px solid #FF5722;">
+				<div style="display:flex; justify-content:space-between; align-items:center; border-bottom: 2px solid #eee; padding-bottom:10px; margin-bottom:15px; flex-wrap: wrap; gap: 10px;">
+					<h3 style="margin:0; color: #D84315; font-size: 1.3em;">🍟 Comande da Preparare (<span id="conteggioSnack">0</span>)</h3>
+					
+					<div style="display:flex; gap:10px; align-items:center;">
+				       <button class="btn-sommario" onclick="apriVistaSommario('snack')" style="background-color:#D84315;">🍟 VISTA SOMMARIO</button>
+						<button class="btn-sommario" onclick="apriPopupScarti('snack')" style="background-color:#d32f2f;">🗑️ SCARTI</button>
+				        <button id="btnChiudiServizio_snack" class="btn-sommario" style="display:none;">🛑 CHIUDI SNACK </button>
+				    </div>
+				</div>
+```
+
+Dove: `index.html`, riga 625 (prima) → riga 625 (dopo)
+
+**Vecchio:**
+```html
+
+		<div id="daExtra2Tab" class="tabContent active">
+			<div style="background: #fff; padding: 20px; border-radius: 10px; box-shadow: 0 2px 10px rgba(0,0,0,0.1); border-top: 5px solid #009688;">
+				<div style="display:flex; justify-content:space-between; align-items:center; border-bottom: 2px solid #eee; padding-bottom:10px; margin-bottom:15px; flex-wrap: wrap; gap: 10px;">
+					<h3 style="margin:0; color: #009688; font-size: 1.3em;" id="comandeTitleExtra2">📦 Comande da Preparare (<span id="conteggioExtra2">0</span>)</h3>
+					
+					<div style="display:flex; gap:10px; align-items:center;">
+				        <button class="btn-sommario" onclick="apriVistaSommario('extra2')" style="background-color:#009688;">📦 VISTA SOMMARIO</button>
+						<button class="btn-sommario" onclick="apriPopupScarti('extra2')" style="background-color:#d32f2f;">🗑️ SCARTI</button>
+				        <button id="btnChiudiServizio_extra2" class="btn-sommario" style="display:none;">🛑 CHIUDI REPARTO </button>
+				    </div>
+				</div>
+```
+**Nuovo:**
+```html
+
+		<div id="daExtra2Tab" class="tabContent active">
+			<div style="background: #fff; padding: 20px; border-radius: 10px; box-shadow: 0 2px 10px rgba(0,0,0,0.1); border-top: 5px solid #009688;">
+				<div style="display:flex; justify-content:space-between; align-items:center; border-bottom: 2px solid #eee; padding-bottom:10px; margin-bottom:15px; flex-wrap: wrap; gap: 10px;">
+					<h3 style="margin:0; color: #00796B; font-size: 1.3em;" id="comandeTitleExtra2">📦 Comande da Preparare (<span id="conteggioExtra2">0</span>)</h3>
+					
+					<div style="display:flex; gap:10px; align-items:center;">
+				        <button class="btn-sommario" onclick="apriVistaSommario('extra2')" style="background-color:#00796B;">📦 VISTA SOMMARIO</button>
+						<button class="btn-sommario" onclick="apriPopupScarti('extra2')" style="background-color:#d32f2f;">🗑️ SCARTI</button>
+				        <button id="btnChiudiServizio_extra2" class="btn-sommario" style="display:none;">🛑 CHIUDI REPARTO </button>
+				    </div>
+				</div>
+```
+
+Dove: `index.html`, riga 1869 (prima) → riga 1869 (dopo)
+
+**Vecchio:**
+```html
+						<small>Abilita/disabilita il suono dei preordini</small>
+					</div>
+					<button id="toggleSuonoPreordiniBtn" class="toggleBtn">🔔 ON</button>
+				</div>
+				<div class="settingItem" id="settingOrdinaPreordini" style="display:none;">
+					<div class="settingLabel">
+						<span>Nuovi Preordini in alto</span>
+						<small>I nuovi Preordini appariranno sempre in cima alla lista</small>
+```
+**Nuovo:**
+```html
+						<small>Abilita/disabilita il suono dei preordini</small>
+					</div>
+					<button id="toggleSuonoPreordiniBtn" class="toggleBtn">🔔 ON</button>
+				</div>
+				<div class="settingItem" id="settingRichiediInfoPreordini" style="display:none;">
+					<div class="settingLabel">
+						<span>Telefono obbligatorio nei preordini 📞</span>
+						<small>Il cliente deve scrivere nome e telefono anche in Fila e al Tavolo (Deliveroo ed Evento lo chiedono già)</small>
+					</div>
+					<button id="togglePreordiniRichiediInfoBtn" class="toggleBtn">OFF</button>
+				</div>
+				<div class="settingItem" id="settingOrdinaPreordini" style="display:none;">
+					<div class="settingLabel">
+						<span>Nuovi Preordini in alto</span>
+						<small>I nuovi Preordini appariranno sempre in cima alla lista</small>
+```
+
+Dove: `main/script.js`, riga 6866 (prima) → riga 6911 (dopo)
+
+**Vecchio:**
+```js
+        const sr = statsReparti[r.id];
+        
+        // Sovraccarico dalle 15 comande in poi
+        let stressPercent = Math.min((sr.inCoda / 15) * 100, 100); 
+        let stressColor = "#4CAF50"; // Verde
+        if (sr.inCoda >= 10) stressColor = "#FF9800"; // Giallo
+        if (sr.inCoda >= 15) stressColor = "#F44336"; // Rosso
+        
+        if (sr.inCoda >= 15 && maxGlobalStress < 2) maxGlobalStress = 2;
+        else if (sr.inCoda >= 10 && maxGlobalStress < 1) maxGlobalStress = 1;
+```
+**Nuovo:**
+```js
+        const sr = statsReparti[r.id];
+        
+        // Sovraccarico dalle 15 comande in poi
+        let stressPercent = Math.min((sr.inCoda / 15) * 100, 100); 
+        let stressColor = "#2E7D32"; // Verde (UI-01: prima #4CAF50, poco leggibile sul bianco)
+        if (sr.inCoda >= 10) stressColor = "#E65100"; // Arancio (prima #FF9800)
+        if (sr.inCoda >= 15) stressColor = "#F44336"; // Rosso
+        
+        if (sr.inCoda >= 15 && maxGlobalStress < 2) maxGlobalStress = 2;
+        else if (sr.inCoda >= 10 && maxGlobalStress < 1) maxGlobalStress = 1;
+```
+
+Dove: `main/script.js`, riga 14046 (prima) → riga 14162 (dopo)
+
+**Vecchio:**
+```js
+            Mantieni premuto <b>ALT + Tasto</b> per navigare rapidamente:
+        </p>
+        
+        <div style="text-align: left; background: rgba(128,128,128,0.1); padding: 15px; border-radius: 8px; font-size: 0.9em; line-height: 1.8; margin-bottom: 15px;">
+            <b style="color: var(--primary-color, #4CAF50);">-- 🌐 GLOBALI & RICERCA --</b><br>
+            <b>Alt + S</b> : Seleziona barra di Ricerca<br>
+            <b>Alt + P</b> : Pulisci barra di Ricerca<br>
+            <b>Alt + L</b> : Logout / Esci<br>
+            <b>Alt + H</b> : Mostra questo Aiuto<br>
+
+            <hr style="border: 0; border-top: 1px solid rgba(128,128,128,0.2); margin: 10px 0;">
+
+            <b style="color: var(--primary-color, #4CAF50);">-- 👑 SIMULAZIONE (Solo Admin) --</b><br>
+            <b>Alt + 1</b> : Cassa &nbsp;|&nbsp; <b>Alt + 2</b> : Bere<br>
+            <b>Alt + 3</b> : Cucina &nbsp;|&nbsp; <b>Alt + 4</b> : Snack<br>
+            <b>Alt + 5, 6, 7</b> : Extra 1, 2, 3<br>
+            <b>Alt + 0</b> : Torna ad Admin<br>
+            
+            <hr style="border: 0; border-top: 1px solid rgba(128,128,128,0.2); margin: 10px 0;">
+            
+            <b style="color: var(--primary-color, #4CAF50);">-- 💶 IN CASSA --</b><br>
+            <b>Alt + I</b> : Invia la Comanda (Invio)<br>
+            <b>Alt + A</b> : Annulla ultima comanda inviata<br>
+            <b>Alt + C</b> : Svuota il carrello<br>
+            <b>Alt + R</b> : Azzera il Resto<br>
+```
+**Nuovo:**
+```js
+            Mantieni premuto <b>ALT + Tasto</b> per navigare rapidamente:
+        </p>
+        
+        <div style="text-align: left; background: rgba(128,128,128,0.1); padding: 15px; border-radius: 8px; font-size: 0.9em; line-height: 1.8; margin-bottom: 15px;">
+            <b style="color: var(--primary-color, #2E7D32);">-- 🌐 GLOBALI & RICERCA --</b><br>
+            <b>Alt + S</b> : Seleziona barra di Ricerca<br>
+            <b>Alt + P</b> : Pulisci barra di Ricerca<br>
+            <b>Alt + L</b> : Logout / Esci<br>
+            <b>Alt + H</b> : Mostra questo Aiuto<br>
+
+            <hr style="border: 0; border-top: 1px solid rgba(128,128,128,0.2); margin: 10px 0;">
+
+            <b style="color: var(--primary-color, #2E7D32);">-- 👑 SIMULAZIONE (Solo Admin) --</b><br>
+            <b>Alt + 1</b> : Cassa &nbsp;|&nbsp; <b>Alt + 2</b> : Bere<br>
+            <b>Alt + 3</b> : Cucina &nbsp;|&nbsp; <b>Alt + 4</b> : Snack<br>
+            <b>Alt + 5, 6, 7</b> : Extra 1, 2, 3<br>
+            <b>Alt + 0</b> : Torna ad Admin<br>
+            
+            <hr style="border: 0; border-top: 1px solid rgba(128,128,128,0.2); margin: 10px 0;">
+            
+            <b style="color: var(--primary-color, #2E7D32);">-- 💶 IN CASSA --</b><br>
+            <b>Alt + I</b> : Invia la Comanda (Invio)<br>
+            <b>Alt + A</b> : Annulla ultima comanda inviata<br>
+            <b>Alt + C</b> : Svuota il carrello<br>
+            <b>Alt + R</b> : Azzera il Resto<br>
+```
+
+Dove: `main/style.css`, riga 345 (prima) → riga 345 (dopo)
+
+**Vecchio:**
+```css
+}
+
+/* Colori specifici per le tab attive (più brillanti) */
+#cassaDiv .tabBtn.active { 
+    background: linear-gradient(135deg, #43a047, #66bb6a); /* Verde Cassa */
+} 
+#cucinaDiv .tabBtn.active { 
+    background: linear-gradient(135deg, #fb8c00, #ffa726); /* Arancio Cucina */
+} 
+#bereDiv .tabBtn.active { 
+    background: linear-gradient(135deg, #0288d1, #29b6f6); /* Blu Bere */
+}
+```
+**Nuovo:**
+```css
+}
+
+/* Colori specifici per le tab attive (più brillanti) */
+#cassaDiv .tabBtn.active { 
+    background: linear-gradient(135deg, #2e7d32, #388e3c); /* Verde Cassa (UI-01: più scuro, testo bianco leggibile) */
+} 
+#cucinaDiv .tabBtn.active { 
+    background: linear-gradient(135deg, #e65100, #ef6c00); /* Arancio Cucina (UI-01: più scuro, testo bianco leggibile) */
+} 
+#bereDiv .tabBtn.active { 
+    background: linear-gradient(135deg, #0288d1, #29b6f6); /* Blu Bere */
+}
+```
+
+Dove: `main/style.css`, riga 1140 (prima) → riga 1140 (dopo)
+
+**Vecchio:**
+```css
+}
+
+body.tema-primavera button {
+  background: linear-gradient(135deg, #ff8da3, #81c784); /* rosa → verde */
+  color: #fff;
+  border: 1px solid #d96d82;
+}
+
+/* ================= ESTATE ================= */
+```
+**Nuovo:**
+```css
+}
+
+body.tema-primavera button {
+  background: linear-gradient(135deg, #ff8da3, #81c784); /* rosa → verde */
+  color: #2b1d1f; /* UI-01: testo scuro (il bianco sul rosa/verde chiaro non si leggeva) */
+  border: 1px solid #d96d82;
+}
+
+/* ================= ESTATE ================= */
+```
+
+Dove: `main/style.css`, riga 2120 (prima) → riga 2120 (dopo)
+
+**Vecchio:**
+```css
+}
+.modal-cassa-box { background: #fff; padding: 25px; border-radius: 12px; min-width: 300px; box-shadow: 0 10px 30px rgba(0,0,0,0.2); }
+/* ================= VISTA SOMMARIO ================= */
+.btn-sommario {
+    background-color: #ff9800; /* Arancione base, sovrascritto inline negli altri reparti */
+    color: white;
+    font-weight: bold;
+    padding: 10px 20px;
+    border-radius: 8px;
+```
+**Nuovo:**
+```css
+}
+.modal-cassa-box { background: #fff; padding: 25px; border-radius: 12px; min-width: 300px; box-shadow: 0 10px 30px rgba(0,0,0,0.2); }
+/* ================= VISTA SOMMARIO ================= */
+.btn-sommario {
+    background-color: #E65100; /* UI-01: arancione più scuro (prima #ff9800, testo bianco poco leggibile); sovrascritto inline negli altri reparti */
+    color: white;
+    font-weight: bold;
+    padding: 10px 20px;
+    border-radius: 8px;
+```
+
+Dove: `main/style.css`, riga 3156 (prima) → riga 3156 (dopo)
+
+**Vecchio:**
+```css
+    vertical-align: middle; color: white; text-shadow: none !important;
+    box-shadow: 0 1px 2px rgba(0,0,0,0.2); line-height: 1;
+}
+.badge-sg { background-color: #8D6E63; } /* Senza Glutine - Marrone */
+.badge-sl { background-color: #29B6F6; } /* Senza Lattosio - Azzurro */
+.badge-v  { background-color: #66BB6A; } /* Vegetariano - Verde */
+.badge-vg { background-color: #43A047; } /* Vegano - Verde Scuro */
+
+/* Bottoni Filtro Pagina Clienti */
+.diet-filter-btn {
+    padding: 6px 14px; border-radius: 20px; border: 1px solid #ccc;
+```
+**Nuovo:**
+```css
+    vertical-align: middle; color: white; text-shadow: none !important;
+    box-shadow: 0 1px 2px rgba(0,0,0,0.2); line-height: 1;
+}
+.badge-sg { background-color: #8D6E63; } /* Senza Glutine - Marrone */
+.badge-sl { background-color: #0277BD; } /* Senza Lattosio - Azzurro (UI-01: prima #29B6F6, testo bianco illeggibile) */
+.badge-v  { background-color: #2E7D32; } /* Vegetariano - Verde (UI-01: prima #66BB6A) */
+.badge-vg { background-color: #1B5E20; } /* Vegano - Verde Scuro (UI-01: prima #43A047) */
+
+/* Bottoni Filtro Pagina Clienti */
+.diet-filter-btn {
+    padding: 6px 14px; border-radius: 20px; border: 1px solid #ccc;
+```
+
+Dove: `main/style.css`, riga 3588 (prima) → riga 3588 (dopo)
+
+**Vecchio:**
+```css
+    flex-direction: column;
+    align-items: flex-start;
+    line-height: 1.2;
+}
+.profile-text-info span { font-weight: bold; color: #333; font-size: 0.95em; }
+.profile-text-info small { color: #777; font-size: 0.8em; font-style: italic; }
+
+/* --- SELETTORE AVATAR NEL MODAL --- */
+.avatar-option {
+    width: 50px; height: 50px;
+```
+**Nuovo:**
+```css
+    flex-direction: column;
+    align-items: flex-start;
+    line-height: 1.2;
+}
+/* UI-01: nome e stato prendono il colore del testo del bottone del tema (prima #333/#777 anche sui bottoni colorati dei temi) */
+.profile-text-info span { font-weight: bold; color: inherit; font-size: 0.95em; }
+.profile-text-info small { color: inherit; opacity: 0.85; font-size: 0.8em; font-style: italic; }
+
+/* --- SELETTORE AVATAR NEL MODAL --- */
+.avatar-option {
+    width: 50px; height: 50px;
+```
+
+### UI-01b — Temi Notte e Astronave: testo scuro e leggibile nei bottoni dei piatti della Cassa
+
+Dove: `main/style.css`, riga 3758 (prima) → riga 3758 (dopo)
+
+**Vecchio:**
+```css
+    .stickyRight { max-width: 100%; align-items: flex-start; min-height: 0; }
+    #banconoteDiv img { width: 58px !important; height: 37px !important; }
+    #moneteDiv img { width: 40px !important; height: 40px !important; }
+}
+```
+**Nuovo:**
+```css
+    .stickyRight { max-width: 100%; align-items: flex-start; min-height: 0; }
+    #banconoteDiv img { width: 58px !important; height: 37px !important; }
+    #moneteDiv img { width: 40px !important; height: 40px !important; }
+}
+
+/* UI-01b (temi Notte e Astronave): nei bottoni dei piatti della Cassa il testo era bianco su sfondo chiaro,
+   perché la regola generale dei temi scuri "div:not(...)" vinceva su quella dei bottoni. Con l'id della griglia
+   questa regola è più forte e riporta il testo scuro. */
+body.tema-notte :is(#grid-cibi, #grid-bevande, #grid-snack, #grid-extra1, #grid-extra2, #grid-extra3) .piatto-btn div,
+body.tema-notte :is(#grid-cibi, #grid-bevande, #grid-snack, #grid-extra1, #grid-extra2, #grid-extra3) .piatto-btn span:not(.badge-diet),
+body.tema-astronave :is(#grid-cibi, #grid-bevande, #grid-snack, #grid-extra1, #grid-extra2, #grid-extra3) .piatto-btn div,
+body.tema-astronave :is(#grid-cibi, #grid-bevande, #grid-snack, #grid-extra1, #grid-extra2, #grid-extra3) .piatto-btn span:not(.badge-diet) {
+    color: #000000 !important;
+    text-shadow: none !important;
+}
+body.tema-notte :is(#grid-cibi, #grid-bevande, #grid-snack, #grid-extra1, #grid-extra2, #grid-extra3) .piatto-btn .piatto-prezzo,
+body.tema-astronave :is(#grid-cibi, #grid-bevande, #grid-snack, #grid-extra1, #grid-extra2, #grid-extra3) .piatto-btn .piatto-prezzo {
+    color: #b71c1c !important;
+}
+body.tema-notte :is(#grid-cibi, #grid-bevande, #grid-snack, #grid-extra1, #grid-extra2, #grid-extra3) .piatto-btn .piatto-ing,
+body.tema-astronave :is(#grid-cibi, #grid-bevande, #grid-snack, #grid-extra1, #grid-extra2, #grid-extra3) .piatto-btn .piatto-ing {
+    color: #333333 !important;
+}
+```
+
+### UI-01c — Tema chiaro: bottoni colorati del monitor (Scarti, Vista Sommario) con testo bianco
+
+Dove: `main/style.css`, riga 3777 (prima) → riga 3777 (dopo)
+
+**Vecchio:**
+```css
+body.tema-notte :is(#grid-cibi, #grid-bevande, #grid-snack, #grid-extra1, #grid-extra2, #grid-extra3) .piatto-btn .piatto-ing,
+body.tema-astronave :is(#grid-cibi, #grid-bevande, #grid-snack, #grid-extra1, #grid-extra2, #grid-extra3) .piatto-btn .piatto-ing {
+    color: #333333 !important;
+}
+```
+**Nuovo:**
+```css
+body.tema-notte :is(#grid-cibi, #grid-bevande, #grid-snack, #grid-extra1, #grid-extra2, #grid-extra3) .piatto-btn .piatto-ing,
+body.tema-astronave :is(#grid-cibi, #grid-bevande, #grid-snack, #grid-extra1, #grid-extra2, #grid-extra3) .piatto-btn .piatto-ing {
+    color: #333333 !important;
+}
+
+/* UI-01c: i bottoni colorati del monitor (Vista Sommario, Scarti...) tengono il testo bianco anche nel tema chiaro */
+body.tema-chiaro .btn-sommario { color: #fff !important; }
+```
+
+### UI-09 — Cassa su telefono: impaginazione verticale usabile
+
+Dove: `main/style.css`, riga 3742 (prima) → riga 3743 (dopo)
+
+**Vecchio:**
+```css
+}
+body.tema-astronave .input-misto-base {
+    border-color: #00A6CC !important;
+}
+```
+**Nuovo:**
+```css
+}
+body.tema-astronave .input-misto-base {
+    border-color: #00A6CC !important;
+}
+
+/* UI-09: telefono in verticale — colonne della cassa una sotto l'altra e barra del totale su più righe
+   (prima il pannello dei soldi e il tasto "Reset Soldi" finivano fuori dallo schermo).
+   In fondo al file perché deve vincere sulle regole "REVISIONE LAYOUT CASSA" e "RIORGANIZZAZIONE TOTALI". */
+@media (max-width: 600px) {
+    #aggiungiComandaTab > div:first-child { grid-template-columns: 1fr !important; }
+    #aggiungiComandaTab > div:first-child > div:nth-child(2) { grid-template-columns: 1fr !important; } /* cassa ottimizzata: un reparto per riga */
+    .stickyBar { flex-wrap: wrap; padding: 12px; gap: 12px; max-height: 65vh; overflow-y: auto; }
+    .stickyLeft { grid-template-columns: 1fr !important; column-gap: 0 !important; }
+    .stickyLeft > b:first-child, #rigaRestoPagato { grid-column: 1 !important; }
+    #rigaRestoPagato { flex-wrap: wrap !important; gap: 6px 20px !important; }
+    .stickyRight { max-width: 100%; align-items: flex-start; min-height: 0; }
+    #banconoteDiv img { width: 58px !important; height: 37px !important; }
+    #moneteDiv img { width: 40px !important; height: 40px !important; }
+}
+```
+
