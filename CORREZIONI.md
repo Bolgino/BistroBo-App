@@ -4297,6 +4297,7 @@ di prima e di dopo, **codice vecchio** e **codice nuovo**. Se un blocco tocca pi
 | BUG-123 | Fondo cassa e importo spese accettano la virgola con qualsiasi lingua del browser | `index.html`, `main/script.js` |
 | BUG-124 | Pagina cliente: nel riepilogo prima dell'invio nome, note, telefono, indirizzo e tavolo del link sono testo (non HTML) | `preordini.js` |
 | BUG-125 | Pagina cliente: menu combo scontato, lo sconto non viene più applicato due volte nel carrello | `preordini.js` |
+| BUG-126 | Lista comande Admin: stati mancanti delle comande vecchie corretti con una sola scrittura (prima, con centinaia di comande, pagina bloccata fino al crash) | `main/script.js` |
 | SIC-16 | Regole del database: ogni reparto può cambiare solo lo stato del proprio reparto sulle comande | `firebase-rules-corrette.json` |
 | UI-01 | Leggibilità dei temi: testi e bottoni con contrasto sufficiente in tutti i temi | `index.html`, `main/script.js`, `main/style.css` |
 | UI-01b | Temi Notte e Astronave: testo scuro e leggibile nei bottoni dei piatti della Cassa | `main/style.css` |
@@ -5271,6 +5272,101 @@ Dove: `preordini.js`, riga 2539 (prima) → riga 2539 (dopo)
             // Inseriamo il piatto combo configurato nel carrello dei preordini
             carrelloCliente.push({
                 id: piattoCombo.id || statoComboCliente.piattoId,
+```
+
+### BUG-126 — Lista comande Admin: stati mancanti delle comande vecchie corretti con una sola scrittura (prima, con centinaia di comande, pagina bloccata fino al crash)
+
+Dove: `main/script.js`, riga 6319 (prima) → riga 6319 (dopo)
+
+**Vecchio:**
+```js
+		const data = snap.val() || {};
+        if (typeof aggiornaDashboardAdmin === "function") aggiornaDashboardAdmin(data);
+        listaDiv.innerHTML = "";
+        let ordiniCount = 0;
+        // 🔹 Leggi una sola volta se lo snack è abilitato
+        let snackAbilitato = false;
+        try {
+            const snapSnack = await db.ref("impostazioni/snackAbilitato").once("value");
+```
+**Nuovo:**
+```js
+		const data = snap.val() || {};
+        if (typeof aggiornaDashboardAdmin === "function") aggiornaDashboardAdmin(data);
+        listaDiv.innerHTML = "";
+        let ordiniCount = 0;
+        const correzioniStatiAdmin = {}; // BUG-126
+        // 🔹 Leggi una sola volta se lo snack è abilitato
+        let snackAbilitato = false;
+        try {
+            const snapSnack = await db.ref("impostazioni/snackAbilitato").once("value");
+```
+
+Dove: `main/script.js`, riga 6344 (prima) → riga 6345 (dopo)
+
+**Vecchio:**
+```js
+            
+            // N11 (CON-08): vedi riapriRepartoDestinazione
+            riapriRepartoDestinazione(c, id);
+
+            // 🔹 Evita loop: aggiorna solo localmente, non scrivere subito su Firebase
+            if ((!snack || snack.length === 0) && c.statoSnack !== "completato") { c.statoSnack = "completato"; setTimeout(() => { db.ref("comande/" + id).update({ statoSnack: "completato" }).catch(err => null); }, 0); }
+            if ((!extra1 || extra1.length === 0) && c.statoExtra1 !== "completato") { c.statoExtra1 = "completato"; setTimeout(() => { db.ref("comande/" + id).update({ statoExtra1: "completato" }).catch(err => null); }, 0); }
+            if ((!extra2 || extra2.length === 0) && c.statoExtra2 !== "completato") { c.statoExtra2 = "completato"; setTimeout(() => { db.ref("comande/" + id).update({ statoExtra2: "completato" }).catch(err => null); }, 0); }
+            if ((!extra3 || extra3.length === 0) && c.statoExtra3 !== "completato") { c.statoExtra3 = "completato"; setTimeout(() => { db.ref("comande/" + id).update({ statoExtra3: "completato" }).catch(err => null); }, 0); }
+           
+            function formattaPiattoAdmin(i) {
+                // --- MAGIA PER PIATTO PRINCIPALE ---
+                let nomePulito = i.nome || "";
+```
+**Nuovo:**
+```js
+            
+            // N11 (CON-08): vedi riapriRepartoDestinazione
+            riapriRepartoDestinazione(c, id);
+
+            // BUG-126: gli stati mancanti si correggono in locale e si salvano tutti insieme dopo il disegno (vedi sotto)
+            if ((!snack || snack.length === 0) && c.statoSnack !== "completato") { c.statoSnack = "completato"; correzioniStatiAdmin[id + "/statoSnack"] = "completato"; }
+            if ((!extra1 || extra1.length === 0) && c.statoExtra1 !== "completato") { c.statoExtra1 = "completato"; correzioniStatiAdmin[id + "/statoExtra1"] = "completato"; }
+            if ((!extra2 || extra2.length === 0) && c.statoExtra2 !== "completato") { c.statoExtra2 = "completato"; correzioniStatiAdmin[id + "/statoExtra2"] = "completato"; }
+            if ((!extra3 || extra3.length === 0) && c.statoExtra3 !== "completato") { c.statoExtra3 = "completato"; correzioniStatiAdmin[id + "/statoExtra3"] = "completato"; }
+           
+            function formattaPiattoAdmin(i) {
+                // --- MAGIA PER PIATTO PRINCIPALE ---
+                let nomePulito = i.nome || "";
+```
+
+Dove: `main/script.js`, riga 6710 (prima) → riga 6711 (dopo)
+
+**Vecchio:**
+```js
+            listaDiv.prepend(riga);
+            ordiniCount++;
+        });
+        document.getElementById("conteggioComandeAdmin").innerText = ordiniCount;
+    });
+
+    // Helper per aggiornare testo e colore del pulsante in base allo stato
+    function aggiornaBtn(btn, tipo, stato) {
+```
+**Nuovo:**
+```js
+            listaDiv.prepend(riga);
+            ordiniCount++;
+        });
+        document.getElementById("conteggioComandeAdmin").innerText = ordiniCount;
+        // BUG-126: una sola scrittura per tutte le comande da correggere (e mai due insieme)
+        if (Object.keys(correzioniStatiAdmin).length > 0 && !window.__correzioneStatiInCorso) {
+            window.__correzioneStatiInCorso = true;
+            setTimeout(() => {
+                db.ref("comande").update(correzioniStatiAdmin).catch(err => null).then(() => { window.__correzioneStatiInCorso = false; });
+            }, 0);
+        }
+    });
+
+    // Helper per aggiornare testo e colore del pulsante in base allo stato
+    function aggiornaBtn(btn, tipo, stato) {
 ```
 
 ### SIC-16 — Regole del database: ogni reparto può cambiare solo lo stato del proprio reparto sulle comande
