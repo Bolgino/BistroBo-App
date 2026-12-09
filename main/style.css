@@ -3778,3 +3778,6 @@ body.tema-notte :is(#grid-cibi, #grid-bevande, #grid-snack, #grid-extra1, #grid-
 body.tema-astronave :is(#grid-cibi, #grid-bevande, #grid-snack, #grid-extra1, #grid-extra2, #grid-extra3) .piatto-btn .piatto-ing {
     color: #333333 !important;
 }
+
+/* UI-01c: i bottoni colorati del monitor (Vista Sommario, Scarti...) tengono il testo bianco anche nel tema chiaro */
+body.tema-chiaro .btn-sommario { color: #fff !important; }

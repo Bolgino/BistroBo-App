@@ -1620,27 +1620,27 @@ window.aggiungiVeloceCarrello = function(id) {
         if (!haSoldiGiusti && (isNaN(restoRichiesto) || restoRichiesto <= 0)) { notifypreordini("⚠ Devi indicare soldi giusti o il resto!", "warn"); return; }
 
         // ================= POPUP DI RIEPILOGO =================
-        let html = `<p><b>Nome:</b> ${nome}</p>`;
+        let html = `<p><b>Nome:</b> ${escapeHtml(nome)}</p>`; // BUG-124: nel riepilogo i testi scritti dal cliente (e il tavolo del link) restano testo
         if (window.currentPreorderMode === "deliveroo") {
-            html += `<p><b>Telefono:</b> ${document.getElementById("telefonoCliente").value}</p>`;
-            html += `<p><b>Indirizzo:</b> ${document.getElementById("posizioneCliente").value}</p>`;
-            html += `<p><b>Consegna per le:</b> ${document.getElementById("orarioConsegnaCliente").value}</p>`;
+            html += `<p><b>Telefono:</b> ${escapeHtml(document.getElementById("telefonoCliente").value)}</p>`;
+            html += `<p><b>Indirizzo:</b> ${escapeHtml(document.getElementById("posizioneCliente").value)}</p>`;
+            html += `<p><b>Consegna per le:</b> ${escapeHtml(document.getElementById("orarioConsegnaCliente").value)}</p>`;
         } else if (window.currentPreorderMode === "sanmatteo") {
-            html += `<p><b>Telefono:</b> ${document.getElementById("telefonoCliente").value}</p>`;
-            html += `<p><b>Postazione:</b> ${document.getElementById("posizioneCliente").value}</p>`;
-            html += `<p><b>Orario:</b> ${document.getElementById("orarioConsegnaCliente").value}</p>`;
+            html += `<p><b>Telefono:</b> ${escapeHtml(document.getElementById("telefonoCliente").value)}</p>`;
+            html += `<p><b>Postazione:</b> ${escapeHtml(document.getElementById("posizioneCliente").value)}</p>`;
+            html += `<p><b>Orario:</b> ${escapeHtml(document.getElementById("orarioConsegnaCliente").value)}</p>`;
         } else if (window.currentPreorderMode === "tavolo") {
             const urlP = new URLSearchParams(window.location.search);
-            html += `<p><b>Tavolo:</b> ${urlP.get('t')}</p>`;
+            html += `<p><b>Tavolo:</b> ${escapeHtml(urlP.get('t'))}</p>`;
         }
         if (!telefonoRichiestoDallaModalita() && window.settings.preordiniRichiediInfo === true) {
             html += `<p><b>Telefono:</b> ${escapeHtml(telValue)}</p>`; // BUG-61
         }
 
         html += `<hr><h3>Piatti</h3>`;
-        piatti.forEach(p => { html += `<div>${p.quantita}× ${p.nome} — €${p.prezzo.toFixed(2)}</div>`; });
+        piatti.forEach(p => { html += `<div>${p.quantita}× ${escapeHtml(p.nome)} — €${p.prezzo.toFixed(2)}</div>`; });
         html += `<hr><p><b>Totale: €${totale.toFixed(2)}</b></p>`;
-        if (note) html += `<p><i>Note: ${note}</i></p>`;
+        if (note) html += `<p><i>Note: ${escapeHtml(note)}</i></p>`;
         if (restoRichiesto > 0) html += `<p>Resto richiesto: €${restoRichiesto}</p>`;
 
         document.getElementById("popupRiepilogoContenuto").innerHTML = html;
@@ -2540,7 +2540,9 @@ function renderListaPiattiComboCliente(piattoCombo) {
                 });
             });
 
-            const prezzoBaseScontato = calcolaPrezzoConScontoPerPiattoSingolo(piattoCombo); 
+            // BUG-125: nel carrello va il prezzo PURO del menu (come nell'aggiunta rapida): lo sconto lo applica
+    // calcolaPrezzoConScontoPerPiatto leggendo "sconto". Prima il prezzo era già scontato e lo sconto veniva applicato due volte.
+    const prezzoBaseScontato = Number(piattoCombo.prezzo) || 0; 
 
             // Inseriamo il piatto combo configurato nel carrello dei preordini
             carrelloCliente.push({
