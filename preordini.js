@@ -12,6 +12,14 @@ let carrelloCliente = []; // Qui salveremo i piatti configurati dal cliente
 function escapeHtml(testo) {
     return String(testo ?? "").replace(/[&<>"'`]/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;", "`": "&#96;" }[ch]));
 }
+// BUG-61 (IMP-15): con "Telefono obbligatorio nei preordini" acceso il campo telefono compare anche in Fila e al Tavolo
+// (Deliveroo ed Evento lo mostrano e lo chiedono già)
+function telefonoRichiestoDallaModalita() { return window.currentPreorderMode === "deliveroo" || window.currentPreorderMode === "sanmatteo"; }
+function aggiornaCampoTelefonoRichiesto() {
+    const telWrap = document.getElementById("telefonoWrapper");
+    if (!telWrap || telefonoRichiestoDallaModalita()) return;
+    telWrap.style.display = (window.settings && window.settings.preordiniRichiediInfo === true) ? "block" : "none";
+}
 let ingredientiGlobali = {}; // Per avere gli ingredienti sempre a disposizione
 
 // ================================================================
@@ -244,11 +252,14 @@ async function renderPreordiniAdmin(data) {
     if (!lista) return;
     // salva sempre lo stato attuale
     ultimiPreordini = data;
-    lista.innerHTML = "";
+    // BUG-120 (LAN-08): due aggiornamenti ravvicinati disegnavano insieme ("Nessun preordine" + le schede): vale solo l'ultimo
+    const mioDisegno = window.__disegnoPreordiniAdmin = (window.__disegnoPreordiniAdmin || 0) + 1;
 
     // Leggi impostazione asporto dal DB
     const snapAsporto = await db.ref("impostazioni/asportoAbilitato").once("value");
     const asportoAbilitato = snapAsporto.exists() && snapAsporto.val() === true;
+    if (mioDisegno !== window.__disegnoPreordiniAdmin) return; // nel frattempo è arrivato un aggiornamento più nuovo
+    lista.innerHTML = "";
     
     let ids = Object.keys(data || {});
     if (window.settings.ordinaPreordini) {
@@ -978,9 +989,11 @@ async function initPreordiniClienti() {
 
   // 🔹 Applica tema dal DB prima di mostrare tutto
   applicaTemaDaDatabase();
-    // Legge la nuova impostazione
-    const snapInfo = await db.ref("impostazioni/preordiniRichiediInfo").once("value");
-    window.settings.preordiniRichiediInfo = snapInfo.exists() ? snapInfo.val() : false;
+    // BUG-61 (IMP-15): "Telefono obbligatorio nei preordini" letto in tempo reale e usato davvero
+    db.ref("impostazioni/preordiniRichiediInfo").on("value", snapInfo => {
+        window.settings.preordiniRichiediInfo = snapInfo.exists() && snapInfo.val() === true;
+        aggiornaCampoTelefonoRichiesto();
+    });
    
 
     // 🟢 AGGIUNGI QUESTE DUE RIGHE ESATTAMENTE QUI:
@@ -1299,6 +1312,7 @@ async function initPreordiniClienti() {
             : `⚠️ Link del tavolo non valido: inquadra di nuovo il QR code che trovi sul tavolo.`; // BUG-53
         document.getElementById("campiDinamiciWrapper").prepend(infoBox);
     }
+    aggiornaCampoTelefonoRichiesto(); // BUG-61
     // Permette al cliente di cancellare un piatto se ci ha ripensato
     function rimuoviDalCarrello(index) {
         carrelloCliente.splice(index, 1);
@@ -1568,6 +1582,9 @@ window.aggiungiVeloceCarrello = function(id) {
             if (!telValue || telPuro.length < 8) { notifypreordini("⚠ Inserisci un numero di telefono valido (min. 8 cifre)!", "warn"); return; }
             if (document.getElementById("posizioneCliente").value.trim().length < 2) { notifypreordini("⚠ Inserisci una postazione valida!", "warn"); return; }
             if (!document.getElementById("orarioConsegnaCliente").value.trim()) { notifypreordini("⚠ Inserisci l'orario desiderato!", "warn"); return; }
+        } else if (window.settings.preordiniRichiediInfo === true) {
+            // BUG-61: telefono obbligatorio anche in Fila e al Tavolo
+            if (!telValue || telPuro.length < 8) { notifypreordini("⚠ Inserisci un numero di telefono valido (min. 8 cifre)!", "warn"); return; }
         }
 
         const piatti = carrelloCliente.map(c => {
@@ -1603,24 +1620,27 @@ window.aggiungiVeloceCarrello = function(id) {
         if (!haSoldiGiusti && (isNaN(restoRichiesto) || restoRichiesto <= 0)) { notifypreordini("⚠ Devi indicare soldi giusti o il resto!", "warn"); return; }
 
         // ================= POPUP DI RIEPILOGO =================
-        let html = `<p><b>Nome:</b> ${nome}</p>`;
+        let html = `<p><b>Nome:</b> ${escapeHtml(nome)}</p>`; // BUG-124: nel riepilogo i testi scritti dal cliente (e il tavolo del link) restano testo
         if (window.currentPreorderMode === "deliveroo") {
-            html += `<p><b>Telefono:</b> ${document.getElementById("telefonoCliente").value}</p>`;
-            html += `<p><b>Indirizzo:</b> ${document.getElementById("posizioneCliente").value}</p>`;
-            html += `<p><b>Consegna per le:</b> ${document.getElementById("orarioConsegnaCliente").value}</p>`;
+            html += `<p><b>Telefono:</b> ${escapeHtml(document.getElementById("telefonoCliente").value)}</p>`;
+            html += `<p><b>Indirizzo:</b> ${escapeHtml(document.getElementById("posizioneCliente").value)}</p>`;
+            html += `<p><b>Consegna per le:</b> ${escapeHtml(document.getElementById("orarioConsegnaCliente").value)}</p>`;
         } else if (window.currentPreorderMode === "sanmatteo") {
-            html += `<p><b>Telefono:</b> ${document.getElementById("telefonoCliente").value}</p>`;
-            html += `<p><b>Postazione:</b> ${document.getElementById("posizioneCliente").value}</p>`;
-            html += `<p><b>Orario:</b> ${document.getElementById("orarioConsegnaCliente").value}</p>`;
+            html += `<p><b>Telefono:</b> ${escapeHtml(document.getElementById("telefonoCliente").value)}</p>`;
+            html += `<p><b>Postazione:</b> ${escapeHtml(document.getElementById("posizioneCliente").value)}</p>`;
+            html += `<p><b>Orario:</b> ${escapeHtml(document.getElementById("orarioConsegnaCliente").value)}</p>`;
         } else if (window.currentPreorderMode === "tavolo") {
             const urlP = new URLSearchParams(window.location.search);
-            html += `<p><b>Tavolo:</b> ${urlP.get('t')}</p>`;
+            html += `<p><b>Tavolo:</b> ${escapeHtml(urlP.get('t'))}</p>`;
+        }
+        if (!telefonoRichiestoDallaModalita() && window.settings.preordiniRichiediInfo === true) {
+            html += `<p><b>Telefono:</b> ${escapeHtml(telValue)}</p>`; // BUG-61
         }
 
         html += `<hr><h3>Piatti</h3>`;
-        piatti.forEach(p => { html += `<div>${p.quantita}× ${p.nome} — €${p.prezzo.toFixed(2)}</div>`; });
+        piatti.forEach(p => { html += `<div>${p.quantita}× ${escapeHtml(p.nome)} — €${p.prezzo.toFixed(2)}</div>`; });
         html += `<hr><p><b>Totale: €${totale.toFixed(2)}</b></p>`;
-        if (note) html += `<p><i>Note: ${note}</i></p>`;
+        if (note) html += `<p><i>Note: ${escapeHtml(note)}</i></p>`;
         if (restoRichiesto > 0) html += `<p>Resto richiesto: €${restoRichiesto}</p>`;
 
         document.getElementById("popupRiepilogoContenuto").innerHTML = html;
@@ -1652,6 +1672,7 @@ window.aggiungiVeloceCarrello = function(id) {
                 const urlP = new URLSearchParams(window.location.search);
                 preordine.tavoloPreimpostato = urlP.get('t');
             }
+            if (!preordine.telefono && window.settings.preordiniRichiediInfo === true && telValue) preordine.telefono = telValue; // BUG-61
 
             try {
                 const nuovoPreordineRef = await preordiniRef.push(preordine);
@@ -2519,7 +2540,9 @@ function renderListaPiattiComboCliente(piattoCombo) {
                 });
             });
 
-            const prezzoBaseScontato = calcolaPrezzoConScontoPerPiattoSingolo(piattoCombo); 
+            // BUG-125: nel carrello va il prezzo PURO del menu (come nell'aggiunta rapida): lo sconto lo applica
+    // calcolaPrezzoConScontoPerPiatto leggendo "sconto". Prima il prezzo era già scontato e lo sconto veniva applicato due volte.
+    const prezzoBaseScontato = Number(piattoCombo.prezzo) || 0; 
 
             // Inseriamo il piatto combo configurato nel carrello dei preordini
             carrelloCliente.push({

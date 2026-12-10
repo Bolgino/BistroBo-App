@@ -174,7 +174,7 @@
 		    <div style="display:flex; gap:20px; flex-wrap: wrap;">
 		        
                 <div style="flex:1; background: #fff; padding: 20px; border-radius: 10px; box-shadow: 0 2px 10px rgba(0,0,0,0.1); border-top: 5px solid #8BC34A;">
-		            <h3 style="margin-top:0; color: #8BC34A; border-bottom: 2px solid #eee; padding-bottom: 10px;">🛒 Comanda Corrente</h3>
+		            <h3 style="margin-top:0; color: #558B2F; border-bottom: 2px solid #eee; padding-bottom: 10px;">🛒 Comanda Corrente</h3><!-- UI-01: prima #8BC34A, poco leggibile sul bianco -->
 		            <span id="labelNumeroLettera">Numero e Lettera Comanda:</span> 
 		            <input type="number" id="numComanda" min="1" style="width:60px; padding: 6px; border-radius: 6px; border: 1px solid #ccc;">
 		            <input type="text" id="letteraComanda" maxlength="1" style="width:40px; padding: 6px; border-radius: 6px; border: 1px solid #ccc;" pattern="[A-Za-z]"><br><br>
@@ -357,7 +357,7 @@
 		<div id="daFareTab" class="tabContent active">
 			<div style="background: #fff; padding: 20px; border-radius: 10px; box-shadow: 0 2px 10px rgba(0,0,0,0.1); border-top: 5px solid #FF9800;">
 				<div style="display:flex; justify-content:space-between; align-items:center; border-bottom: 2px solid #eee; padding-bottom:10px; margin-bottom:15px; flex-wrap: wrap; gap: 10px;">
-					<h3 style="margin:0; color: #FF9800; font-size: 1.3em;">🍳 Comande da Preparare (<span id="conteggioCucina">0</span>)</h3>
+					<h3 style="margin:0; color: #E65100; font-size: 1.3em;">🍳 Comande da Preparare (<span id="conteggioCucina">0</span>)</h3>
 					<div style="display:flex; gap:10px; align-items:center;">
 				        <button class="btn-sommario" onclick="apriVistaSommario('cucina')">🍳 VISTA SOMMARIO</button>
 						<button class="btn-sommario" onclick="apriPopupScarti('cucina')" style="background-color:#d32f2f;">🗑️ SCARTI</button>
@@ -493,10 +493,10 @@
 		<div id="daSnackTab" class="tabContent active">
 			<div style="background: #fff; padding: 20px; border-radius: 10px; box-shadow: 0 2px 10px rgba(0,0,0,0.1); border-top: 5px solid #FF5722;">
 				<div style="display:flex; justify-content:space-between; align-items:center; border-bottom: 2px solid #eee; padding-bottom:10px; margin-bottom:15px; flex-wrap: wrap; gap: 10px;">
-					<h3 style="margin:0; color: #FF5722; font-size: 1.3em;">🍟 Comande da Preparare (<span id="conteggioSnack">0</span>)</h3>
+					<h3 style="margin:0; color: #D84315; font-size: 1.3em;">🍟 Comande da Preparare (<span id="conteggioSnack">0</span>)</h3>
 					
 					<div style="display:flex; gap:10px; align-items:center;">
-				       <button class="btn-sommario" onclick="apriVistaSommario('snack')" style="background-color:#FF5722;">🍟 VISTA SOMMARIO</button>
+				       <button class="btn-sommario" onclick="apriVistaSommario('snack')" style="background-color:#D84315;">🍟 VISTA SOMMARIO</button>
 						<button class="btn-sommario" onclick="apriPopupScarti('snack')" style="background-color:#d32f2f;">🗑️ SCARTI</button>
 				        <button id="btnChiudiServizio_snack" class="btn-sommario" style="display:none;">🛑 CHIUDI SNACK </button>
 				    </div>
@@ -626,10 +626,10 @@
 		<div id="daExtra2Tab" class="tabContent active">
 			<div style="background: #fff; padding: 20px; border-radius: 10px; box-shadow: 0 2px 10px rgba(0,0,0,0.1); border-top: 5px solid #009688;">
 				<div style="display:flex; justify-content:space-between; align-items:center; border-bottom: 2px solid #eee; padding-bottom:10px; margin-bottom:15px; flex-wrap: wrap; gap: 10px;">
-					<h3 style="margin:0; color: #009688; font-size: 1.3em;" id="comandeTitleExtra2">📦 Comande da Preparare (<span id="conteggioExtra2">0</span>)</h3>
+					<h3 style="margin:0; color: #00796B; font-size: 1.3em;" id="comandeTitleExtra2">📦 Comande da Preparare (<span id="conteggioExtra2">0</span>)</h3>
 					
 					<div style="display:flex; gap:10px; align-items:center;">
-				        <button class="btn-sommario" onclick="apriVistaSommario('extra2')" style="background-color:#009688;">📦 VISTA SOMMARIO</button>
+				        <button class="btn-sommario" onclick="apriVistaSommario('extra2')" style="background-color:#00796B;">📦 VISTA SOMMARIO</button>
 						<button class="btn-sommario" onclick="apriPopupScarti('extra2')" style="background-color:#d32f2f;">🗑️ SCARTI</button>
 				        <button id="btnChiudiServizio_extra2" class="btn-sommario" style="display:none;">🛑 CHIUDI REPARTO </button>
 				    </div>
@@ -941,7 +941,7 @@
 		                </div>
 		                <div style="flex: 1; min-width: 100px;">
 		                    <label style="font-size: 0.9em; font-weight: bold;">Importo (€):</label>
-		                    <input type="number" id="spesaImporto" step="0.01" placeholder="0.00" style="width: 100%; padding: 8px; border-radius: 6px; border: 1px solid #ccc;">
+		                    <input type="text" inputmode="decimal" id="spesaImporto" placeholder="0,00" style="width: 100%; padding: 8px; border-radius: 6px; border: 1px solid #ccc;">
 		                </div>
 		                <div style="flex: 2; min-width: 150px;">
 		                    <label style="font-size: 0.9em; font-weight: bold;">Pagato da chi:</label>
@@ -1869,6 +1869,13 @@
 						<small>Abilita/disabilita il suono dei preordini</small>
 					</div>
 					<button id="toggleSuonoPreordiniBtn" class="toggleBtn">🔔 ON</button>
+				</div>
+				<div class="settingItem" id="settingRichiediInfoPreordini" style="display:none;">
+					<div class="settingLabel">
+						<span>Telefono obbligatorio nei preordini 📞</span>
+						<small>Il cliente deve scrivere nome e telefono anche in Fila e al Tavolo (Deliveroo ed Evento lo chiedono già)</small>
+					</div>
+					<button id="togglePreordiniRichiediInfoBtn" class="toggleBtn">OFF</button>
 				</div>
 				<div class="settingItem" id="settingOrdinaPreordini" style="display:none;">
 					<div class="settingLabel">

@@ -876,6 +876,7 @@ function initImpostazioniToggle() {
                             
                             // 1. Cancella comande attuali, PREORDINI, contatore e cassa
                             await db.ref("comande").remove();
+                            await db.ref("numeriComande").remove(); // BUG-15: prenotazioni dei numeri manuali
                             await db.ref("preordini").remove(); // 🔥 ELIMINA I PREORDINI PENDENTI
                             await db.ref("impostazioni/contatoreComande").set(0); 
                             await db.ref("impostazioni/fondoCassa").remove();
@@ -1116,6 +1117,17 @@ function initImpostazioniToggle() {
             const val = snap.exists() ? snap.val() === true : false;
             window.settings.preordiniAbilitati = val;
             aggiornaVisibilitaSuonoPreordini();
+        });
+    }
+    // BUG-61 (IMP-15): "Telefono obbligatorio nei preordini" (impostazioni/preordiniRichiediInfo) ora esiste in Admin e funziona
+    const toggleRichiediInfoBtn = document.getElementById("togglePreordiniRichiediInfoBtn");
+    const settingRichiediInfoDiv = document.getElementById("settingRichiediInfoPreordini");
+    if (toggleRichiediInfoBtn) {
+        initToggle(toggleRichiediInfoBtn, db.ref("impostazioni/preordiniRichiediInfo"), {on: "ON", off: "OFF"}, false, val => {
+            window.settings.preordiniRichiediInfo = val;
+        });
+        db.ref("impostazioni/preordiniAbilitati").on("value", snap => {
+            if (settingRichiediInfoDiv) settingRichiediInfoDiv.style.display = (snap.exists() && snap.val() === true) ? "flex" : "none";
         });
     }
     // 🔹 ORDINA PREORDINI
@@ -1951,7 +1963,8 @@ async function apriModaleArchiviazione() {
 
             // 3. Cancella le comande attive, il contatore e il fondo cassa
             await db.ref("comande").remove();
-            await db.ref("impostazioni/contatoreComande").set(0); 
+            await db.ref("numeriComande").remove(); // BUG-15: prenotazioni dei numeri manuali
+            await db.ref("impostazioni/contatoreComande").set(0);
 			logAttivita(`Ha archiviato il turno con nome: "${nomeTurno}" e azzerato le casse.`);
             await db.ref("impostazioni/fondoCassa").remove(); 
 
@@ -3328,7 +3341,7 @@ function gestisciFondoCassa(forzaModifica = false) {
             <p style="font-size: 0.9em; color: #555; margin-bottom: 15px;">
                 ${forzaModifica ? "Modifica l'importo attuale o azzera il fondo." : "Inserisci l'importo di partenza presente in cassa per la giornata."}
             </p>
-            <input type="number" step="0.01" id="inputFondoCassa" value="${fondoAttuale !== "" ? fondoAttuale : "50.00"}" 
+            <input type="text" inputmode="decimal" id="inputFondoCassa" value="${fondoAttuale !== "" ? fondoAttuale : "50.00"}" 
                    style="width: 100%; box-sizing: border-box; padding: 10px; margin-bottom: 20px; border: 1px solid #ccc; border-radius: 6px; font-size: 1.1rem; text-align: center;">
             <div class="modal-actions">
                 ${forzaModifica ? `<button class="btn-chiudi" id="btnChiudiFondo">Annulla</button>` : ""}
@@ -3353,8 +3366,9 @@ function gestisciFondoCassa(forzaModifica = false) {
 
         // Tasto di salvataggio (usato sia dalla Cassa che dall'Admin)
         document.getElementById("btnSalvaFondo").onclick = () => {
-            let valStr = document.getElementById("inputFondoCassa").value.replace(",", ".");
-            const fondo = parseFloat(valStr);
+            // BUG-123 (PAG-01): campo di testo con tastiera numerica → "80,50" vale 80,50 qualunque sia la lingua del browser
+            let valStr = document.getElementById("inputFondoCassa").value.trim().replace(",", ".");
+            const fondo = valStr === "" ? NaN : Number(valStr);
             if (!isNaN(fondo) && fondo >= 0) {
                 db.ref("impostazioni/fondoCassa").set(fondo);
 				if (typeof logAttivita === "function") logAttivita(`Ha impostato il fondo cassa a €${fondo.toFixed(2)}`);
@@ -3601,6 +3615,8 @@ window.simulaRuolo = function(ruoloScelto) {
 
     // INIZIALIZZA LA CHAT NELLA SCHERMATA SIMULATA
     initChat();
+    // BUG-122 (BAC-06): l'avviso della bacheca per il reparto simulato compare subito
+    if (typeof initBachecaListener === "function") initBachecaListener();
 };
 
 function mostraAdminDaSimulazione() {
@@ -3648,6 +3664,10 @@ function mostraAdminDaSimulazione() {
 
     // RIATTIVA LA CHAT ADMIN
     initChat();
+    // BUG-122: tornando Admin l'avviso del reparto simulato sparisce
+    const avvisoSimulato = document.getElementById("modalAvvisoGlobale");
+    if (avvisoSimulato) { avvisoSimulato.classList.add("hidden"); avvisoSimulato.style.display = "none"; }
+    if (typeof initBachecaListener === "function") initBachecaListener();
     
     document.querySelector("#adminDiv .tabBtn:first-child").click();
 }
@@ -4928,8 +4948,39 @@ function calcolaPrezzoConSconto(piatto, comandaIntera = null){
 
     return prezzoBaseEExtra * q;
 }
+// -------------------- BUG-15: PRENOTAZIONE ATOMICA DEL NUMERO COMANDA (numerazione manuale) --------------------
+// numeriComande/<numero> = { id: id della comanda, ts: quando è stato prenotato }.
+// Una prenotazione resta valida finché la sua comanda esiste; se la comanda non c'è (invio fallito o comanda
+// cancellata) la prenotazione scade dopo 30 secondi, il tempo massimo di un invio.
+function chiaveNumeroComanda(numero) { return String(numero).replace(/[.#$\[\]\/]/g, "_"); }
+async function prenotaNumeroComanda(numero, idComanda) {
+    const refNumero = db.ref("numeriComande/" + chiaveNumeroComanda(numero));
+    const prima = (await refNumero.once("value")).val();
+    let idEsistente = null;
+    if (prima && prima.id && prima.id !== idComanda) {
+        const c = await db.ref("comande/" + prima.id).once("value");
+        if (c.exists()) idEsistente = prima.id;
+    }
+    const adesso = Date.now();
+    const res = await refNumero.transaction(attuale => {
+        if (!attuale || attuale.id === idComanda) return { id: idComanda, ts: adesso };
+        if (attuale.id === idEsistente) return; // la comanda con questo numero esiste: numero occupato
+        if (adesso - (Number(attuale.ts) || 0) < 30000) return; // un'altra cassa lo sta inviando adesso
+        return { id: idComanda, ts: adesso }; // prenotazione vecchia senza comanda: il numero è libero
+    });
+    return !!(res && res.committed);
+}
+function liberaNumeroComanda(numero, idComanda) {
+    return db.ref("numeriComande/" + chiaveNumeroComanda(numero)).transaction(attuale => {
+        if (attuale && attuale.id === idComanda) return null;
+        return; // prenotato da un'altra comanda: non si tocca
+    }).catch(() => {});
+}
 // -------------------- SOLDI --------------------
+// BUG-52 (PAG-07): aggiunti 200 €, 100 € e 5 centesimi (prima il resto di 7,65 € si fermava a 7,60 e niente banconote sopra i 50 €)
 const soldi = [
+    { val: 200, img: "img/banconota200.png" },
+    { val: 100, img: "img/banconota100.png" },
     { val: 50, img: "img/banconota50.png" },
     { val: 20, img: "img/banconota20.png" },
     { val: 10, img: "img/banconota10.png" },
@@ -4938,7 +4989,8 @@ const soldi = [
     { val: 1, img: "img/moneta1.png" },
     { val: 0.5, img: "img/moneta05.png" },
     { val: 0.2, img: "img/moneta02.png" },
-    { val: 0.1, img: "img/moneta01.png" }
+    { val: 0.1, img: "img/moneta01.png" },
+    { val: 0.05, img: "img/moneta005.png" }
 ];
 let totalePagato = 0;
 const totalePagatoSpan = document.getElementById("totalePagato");
@@ -6268,6 +6320,7 @@ async function caricaGestioneComandeAdmin() {
         if (typeof aggiornaDashboardAdmin === "function") aggiornaDashboardAdmin(data);
         listaDiv.innerHTML = "";
         let ordiniCount = 0;
+        const correzioniStatiAdmin = {}; // BUG-126
         // 🔹 Leggi una sola volta se lo snack è abilitato
         let snackAbilitato = false;
         try {
@@ -6293,11 +6346,11 @@ async function caricaGestioneComandeAdmin() {
             // N11 (CON-08): vedi riapriRepartoDestinazione
             riapriRepartoDestinazione(c, id);
 
-            // 🔹 Evita loop: aggiorna solo localmente, non scrivere subito su Firebase
-            if ((!snack || snack.length === 0) && c.statoSnack !== "completato") { c.statoSnack = "completato"; setTimeout(() => { db.ref("comande/" + id).update({ statoSnack: "completato" }).catch(err => null); }, 0); }
-            if ((!extra1 || extra1.length === 0) && c.statoExtra1 !== "completato") { c.statoExtra1 = "completato"; setTimeout(() => { db.ref("comande/" + id).update({ statoExtra1: "completato" }).catch(err => null); }, 0); }
-            if ((!extra2 || extra2.length === 0) && c.statoExtra2 !== "completato") { c.statoExtra2 = "completato"; setTimeout(() => { db.ref("comande/" + id).update({ statoExtra2: "completato" }).catch(err => null); }, 0); }
-            if ((!extra3 || extra3.length === 0) && c.statoExtra3 !== "completato") { c.statoExtra3 = "completato"; setTimeout(() => { db.ref("comande/" + id).update({ statoExtra3: "completato" }).catch(err => null); }, 0); }
+            // BUG-126: gli stati mancanti si correggono in locale e si salvano tutti insieme dopo il disegno (vedi sotto)
+            if ((!snack || snack.length === 0) && c.statoSnack !== "completato") { c.statoSnack = "completato"; correzioniStatiAdmin[id + "/statoSnack"] = "completato"; }
+            if ((!extra1 || extra1.length === 0) && c.statoExtra1 !== "completato") { c.statoExtra1 = "completato"; correzioniStatiAdmin[id + "/statoExtra1"] = "completato"; }
+            if ((!extra2 || extra2.length === 0) && c.statoExtra2 !== "completato") { c.statoExtra2 = "completato"; correzioniStatiAdmin[id + "/statoExtra2"] = "completato"; }
+            if ((!extra3 || extra3.length === 0) && c.statoExtra3 !== "completato") { c.statoExtra3 = "completato"; correzioniStatiAdmin[id + "/statoExtra3"] = "completato"; }
            
             function formattaPiattoAdmin(i) {
                 // --- MAGIA PER PIATTO PRINCIPALE ---
@@ -6659,6 +6712,13 @@ async function caricaGestioneComandeAdmin() {
             ordiniCount++;
         });
         document.getElementById("conteggioComandeAdmin").innerText = ordiniCount;
+        // BUG-126: una sola scrittura per tutte le comande da correggere (e mai due insieme)
+        if (Object.keys(correzioniStatiAdmin).length > 0 && !window.__correzioneStatiInCorso) {
+            window.__correzioneStatiInCorso = true;
+            setTimeout(() => {
+                db.ref("comande").update(correzioniStatiAdmin).catch(err => null).then(() => { window.__correzioneStatiInCorso = false; });
+            }, 0);
+        }
     });
 
     // Helper per aggiornare testo e colore del pulsante in base allo stato
@@ -6867,8 +6927,8 @@ function aggiornaDashboardAdmin(comandeData) {
         
         // Sovraccarico dalle 15 comande in poi
         let stressPercent = Math.min((sr.inCoda / 15) * 100, 100); 
-        let stressColor = "#4CAF50"; // Verde
-        if (sr.inCoda >= 10) stressColor = "#FF9800"; // Giallo
+        let stressColor = "#2E7D32"; // Verde (UI-01: prima #4CAF50, poco leggibile sul bianco)
+        if (sr.inCoda >= 10) stressColor = "#E65100"; // Arancio (prima #FF9800)
         if (sr.inCoda >= 15) stressColor = "#F44336"; // Rosso
         
         if (sr.inCoda >= 15 && maxGlobalStress < 2) maxGlobalStress = 2;
@@ -7454,6 +7514,24 @@ function modificaComanda(id, comanda) {
                 }
                 updateData.totale = Math.round(totMod * 100) / 100;
 
+                // BUG-87 (INC-07): se il totale cambia, anche la divisione contanti/POS va rifatta (prima restava quella
+                // vecchia e statistiche e chiusura cassa non tornavano). Pagamento misto: la chiede all'Admin.
+                const totPrima = Math.round((Number(comanda.totale) || 0) * 100) / 100;
+                if (updateData.totale !== totPrima) {
+                    if (comanda.metodoPagamento === "misto") {
+                        const divisione = await chiediRipartizioneMisto(totPrima, updateData.totale, Number(comanda.importoContanti) || 0, Number(comanda.importoPos) || 0);
+                        if (!divisione) return; // annullato: si resta nel popup Modifica comanda
+                        updateData.importoContanti = divisione.contanti;
+                        updateData.importoPos = divisione.pos;
+                    } else if (comanda.metodoPagamento === "pos") {
+                        updateData.importoContanti = 0;
+                        updateData.importoPos = updateData.totale;
+                    } else if (comanda.importoContanti !== undefined || comanda.importoPos !== undefined) {
+                        updateData.importoContanti = updateData.totale;
+                        updateData.importoPos = 0;
+                    }
+                }
+
                 await db.ref("comande/" + id).update(updateData);
                 
                 // --- INIZIO LOGICA DETTAGLIATA LOG ---
@@ -7993,7 +8071,16 @@ async function caricaComandePerRuolo(daFareDiv, storicoDiv, ruolo) {
                         textDiv.style.flexDirection = "column";
 
                         // 🔥 Usiamo nomePulito al posto di i.nome
-                        textDiv.innerHTML = `<span> ${i.quantita}x ${escapeHtml(nomePulito)}</span>${variantiHtml}`;
+                        // BUG-121 (MNU-03/04): diete e allergeni anche sui monitor dei reparti, in rosso come in Lista comande
+                        let tagDieta = "";
+                        if (i.tags) {
+                            if (i.tags.sg) tagDieta += "[SG]";
+                            if (i.tags.sl) tagDieta += "[SL]";
+                            if (i.tags.v) tagDieta += "[V]";
+                            if (i.tags.vg) tagDieta += "[VG]";
+                        }
+                        const tagDietaHtml = tagDieta ? ` <span style="color:#d32f2f; font-weight:900; font-size:0.95em;">${tagDieta}</span>` : "";
+                        textDiv.innerHTML = `<span> ${i.quantita}x ${escapeHtml(nomePulito)}${tagDietaHtml}</span>${variantiHtml}`;
 
                         if (i.note && i.note.trim() !== "") {
                             textDiv.innerHTML += `<div style="margin-top:2px;"><small style="color:#d9534f; margin-left:10px;">📝 Note: ${escapeHtml(i.note)}</small></div>`;
@@ -11602,6 +11689,8 @@ document.addEventListener("DOMContentLoaded", () => {
             inviaBtn.innerText = "Invio in corso...";
 
             let numeroComandaFinale = "";
+            const refComandaNuova = db.ref("comande").push(); // BUG-15: l'id serve già per prenotare il numero
+            let numeroPrenotato = null;
 
             // --- 4. ASSEGNAZIONE NUMERO E CONTROLLO DUPLICATI SUPER SICURO ---
             if (window.settings.comandeProgressive) {
@@ -11642,8 +11731,11 @@ document.addEventListener("DOMContentLoaded", () => {
                 // SISTEMA MANUALE TRADIZIONALE
                 numeroComandaFinale = String(num) + lettera;
                 const existing = await db.ref("comande").orderByChild("numero").equalTo(numeroComandaFinale).once("value");
-                
-                if (existing.exists()) {
+                // BUG-15 (CON-02): il controllo qui sopra non basta se due casse inviano lo stesso numero nello stesso istante.
+                // Il numero viene anche prenotato con una transazione: lo ottiene una sola cassa.
+                if (!existing.exists() && await prenotaNumeroComanda(numeroComandaFinale, refComandaNuova.key)) numeroPrenotato = numeroComandaFinale;
+
+                if (!numeroPrenotato) {
                     notify("❌ Comanda " + numeroComandaFinale + " già presente! Non è possibile inviarne un'altra identica.", "error");
                     inviaBtn.disabled = false;
                     inviaBtn.innerText = "Invia Comanda";
@@ -11656,6 +11748,7 @@ document.addEventListener("DOMContentLoaded", () => {
             const resIng = await applicaDecrementiIngredienti(richieste);
 
             if (!resIng.success) {
+                if (numeroPrenotato) liberaNumeroComanda(numeroPrenotato, refComandaNuova.key); // BUG-15: il numero torna libero
                 notify("Impossibile inviare comanda: " + (resIng.message || "errore ingredienti"), "error");
                 // Tolto return, il finally sblocca
                 throw new Error(resIng.message || "errore ingredienti"); 
@@ -11663,7 +11756,7 @@ document.addEventListener("DOMContentLoaded", () => {
 
             // --- 6. COSTRUZIONE OGGETTO COMANDA (MANTENUTO E MIGLIORATO) ---
 			const orario = new Date().toLocaleTimeString("it-IT", { hour12: false });
-			const ref = db.ref("comande").push();
+			const ref = refComandaNuova; // BUG-15: stesso id usato per prenotare il numero
 			
 			// 🔹 FIX ANTI-CRASH: Assegniamo " = []" in fase di destrutturazione. 
 			// Se una categoria manca o è vuota, JS le assegnerà forzatamente un array vuoto, evitando l'errore .length.
@@ -13930,6 +14023,53 @@ document.querySelectorAll("#cassaDiv .tabBtn").forEach(b=>{
 // attiva di default "Aggiungi Comanda"
 document.getElementById("aggiungiComandaTab").classList.add("active");
 // ================= FUNZIONE POPUP CUSTOM (Sostituisce i prompt) =================
+// BUG-87: nuova divisione contanti/POS quando la modifica cambia il totale di una comanda pagata in modo misto.
+// Proposta: il POS resta quello di prima (se non supera il nuovo totale), la differenza va sui contanti.
+// Restituisce { contanti, pos } oppure null se l'Admin annulla.
+function chiediRipartizioneMisto(totalePrima, totaleNuovo, contantiPrima, posPrima) {
+    return new Promise(resolve => {
+        const r2 = n => Math.round(n * 100) / 100;
+        const posProposto = r2(Math.min(Math.max(posPrima, 0), totaleNuovo));
+        const contantiProposti = r2(totaleNuovo - posProposto);
+        const overlay = document.createElement("div");
+        overlay.className = "modal-overlay";
+        overlay.id = "popupRipartizioneMisto";
+        overlay.style.zIndex = "10006";
+        overlay.dataset.obbligatorio = "true";
+        overlay.dataset.invioNonConferma = "true";
+        const modal = document.createElement("div");
+        modal.className = "modal-varianti";
+        modal.style.padding = "25px";
+        modal.style.maxWidth = "380px";
+        modal.innerHTML = `
+            <h3 style="margin-top:0;">💳 Pagamento misto</h3>
+            <p style="font-size:0.95em; margin-bottom:12px;">Il totale passa da <b>€ ${totalePrima.toFixed(2)}</b> a <b>€ ${totaleNuovo.toFixed(2)}</b>.<br>
+            Prima: contanti € ${contantiPrima.toFixed(2)} · POS € ${posPrima.toFixed(2)}.<br>Come è stato pagato adesso?</p>
+            <label style="display:block; font-weight:bold;">💵 Contanti</label>
+            <input type="number" id="mistoModContanti" step="0.01" min="0" value="${contantiProposti.toFixed(2)}" style="width:100%; padding:10px; margin:4px 0 10px; box-sizing:border-box; font-size:1.1em;">
+            <label style="display:block; font-weight:bold;">💳 POS</label>
+            <input type="number" id="mistoModPos" step="0.01" min="0" value="${posProposto.toFixed(2)}" style="width:100%; padding:10px; margin:4px 0 6px; box-sizing:border-box; font-size:1.1em;">
+            <div id="mistoModErrore" style="color:#d32f2f; font-weight:bold; min-height:1.3em; margin-bottom:8px;"></div>
+            <div class="modal-actions" style="display:flex; gap:10px;">
+                <button class="btn-chiudi" id="mistoModAnnulla" style="flex:1; margin:0;">Annulla</button>
+                <button class="btn-salva" id="mistoModConferma" style="flex:1; margin:0;">Conferma</button>
+            </div>`;
+        overlay.appendChild(modal);
+        document.body.appendChild(overlay);
+        const inC = modal.querySelector("#mistoModContanti"), inP = modal.querySelector("#mistoModPos"), err = modal.querySelector("#mistoModErrore");
+        // scrivendo un importo, l'altro si aggiorna da solo con la differenza
+        inC.addEventListener("input", () => { const v = parseFloat(inC.value); if (!isNaN(v)) inP.value = r2(Math.max(totaleNuovo - v, 0)).toFixed(2); });
+        inP.addEventListener("input", () => { const v = parseFloat(inP.value); if (!isNaN(v)) inC.value = r2(Math.max(totaleNuovo - v, 0)).toFixed(2); });
+        modal.querySelector("#mistoModAnnulla").onclick = () => { overlay.remove(); resolve(null); };
+        modal.querySelector("#mistoModConferma").onclick = () => {
+            const c = r2(parseFloat(inC.value)), p = r2(parseFloat(inP.value));
+            if (isNaN(c) || isNaN(p) || c < 0 || p < 0) { err.textContent = "Importi non validi."; return; }
+            if (Math.abs(r2(c + p) - totaleNuovo) > 0.009) { err.textContent = `Contanti + POS devono fare € ${totaleNuovo.toFixed(2)}.`; return; }
+            overlay.remove();
+            resolve({ contanti: c, pos: p });
+        };
+    });
+}
 function chiediValoreConPopup(titolo, messaggio, valoreDefault, callback) {
     const overlay = document.createElement("div");
     overlay.className = "modal-overlay";
@@ -14047,7 +14187,7 @@ function apriTutorialScorciatoie() {
         </p>
         
         <div style="text-align: left; background: rgba(128,128,128,0.1); padding: 15px; border-radius: 8px; font-size: 0.9em; line-height: 1.8; margin-bottom: 15px;">
-            <b style="color: var(--primary-color, #4CAF50);">-- 🌐 GLOBALI & RICERCA --</b><br>
+            <b style="color: var(--primary-color, #2E7D32);">-- 🌐 GLOBALI & RICERCA --</b><br>
             <b>Alt + S</b> : Seleziona barra di Ricerca<br>
             <b>Alt + P</b> : Pulisci barra di Ricerca<br>
             <b>Alt + L</b> : Logout / Esci<br>
@@ -14055,7 +14195,7 @@ function apriTutorialScorciatoie() {
 
             <hr style="border: 0; border-top: 1px solid rgba(128,128,128,0.2); margin: 10px 0;">
 
-            <b style="color: var(--primary-color, #4CAF50);">-- 👑 SIMULAZIONE (Solo Admin) --</b><br>
+            <b style="color: var(--primary-color, #2E7D32);">-- 👑 SIMULAZIONE (Solo Admin) --</b><br>
             <b>Alt + 1</b> : Cassa &nbsp;|&nbsp; <b>Alt + 2</b> : Bere<br>
             <b>Alt + 3</b> : Cucina &nbsp;|&nbsp; <b>Alt + 4</b> : Snack<br>
             <b>Alt + 5, 6, 7</b> : Extra 1, 2, 3<br>
@@ -14063,7 +14203,7 @@ function apriTutorialScorciatoie() {
             
             <hr style="border: 0; border-top: 1px solid rgba(128,128,128,0.2); margin: 10px 0;">
             
-            <b style="color: var(--primary-color, #4CAF50);">-- 💶 IN CASSA --</b><br>
+            <b style="color: var(--primary-color, #2E7D32);">-- 💶 IN CASSA --</b><br>
             <b>Alt + I</b> : Invia la Comanda (Invio)<br>
             <b>Alt + A</b> : Annulla ultima comanda inviata<br>
             <b>Alt + C</b> : Svuota il carrello<br>
@@ -15228,8 +15368,9 @@ function aggiornaRiepilogoSpese() {
 
 window.aggiungiSpesa = function() {
     const desc = document.getElementById("spesaDescrizione").value.trim();
-    const importoStr = document.getElementById("spesaImporto").value.replace(",", ".");
-    const importo = parseFloat(importoStr);
+    // BUG-123 (SPE-07): campo di testo con tastiera numerica → "12,50" vale 12,50 qualunque sia la lingua del browser
+    const importoStr = document.getElementById("spesaImporto").value.trim().replace(",", ".");
+    const importo = importoStr === "" ? NaN : Number(importoStr);
     const pagatoDa = document.getElementById("spesaPagatoDa").value.trim();
     const daRimborsare = document.getElementById("spesaDaRimborsare").checked;
 

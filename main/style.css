@@ -346,10 +346,10 @@ input:focus, select:focus {
 
 /* Colori specifici per le tab attive (più brillanti) */
 #cassaDiv .tabBtn.active { 
-    background: linear-gradient(135deg, #43a047, #66bb6a); /* Verde Cassa */
+    background: linear-gradient(135deg, #2e7d32, #388e3c); /* Verde Cassa (UI-01: più scuro, testo bianco leggibile) */
 } 
 #cucinaDiv .tabBtn.active { 
-    background: linear-gradient(135deg, #fb8c00, #ffa726); /* Arancio Cucina */
+    background: linear-gradient(135deg, #e65100, #ef6c00); /* Arancio Cucina (UI-01: più scuro, testo bianco leggibile) */
 } 
 #bereDiv .tabBtn.active { 
     background: linear-gradient(135deg, #0288d1, #29b6f6); /* Blu Bere */
@@ -1141,7 +1141,7 @@ body.tema-primavera #themeBackground {
 
 body.tema-primavera button {
   background: linear-gradient(135deg, #ff8da3, #81c784); /* rosa → verde */
-  color: #fff;
+  color: #2b1d1f; /* UI-01: testo scuro (il bianco sul rosa/verde chiaro non si leggeva) */
   border: 1px solid #d96d82;
 }
 
@@ -2121,7 +2121,7 @@ body.tema-notte .profile-dropdown-btn:hover { background-color: #1E293B !importa
 .modal-cassa-box { background: #fff; padding: 25px; border-radius: 12px; min-width: 300px; box-shadow: 0 10px 30px rgba(0,0,0,0.2); }
 /* ================= VISTA SOMMARIO ================= */
 .btn-sommario {
-    background-color: #ff9800; /* Arancione base, sovrascritto inline negli altri reparti */
+    background-color: #E65100; /* UI-01: arancione più scuro (prima #ff9800, testo bianco poco leggibile); sovrascritto inline negli altri reparti */
     color: white;
     font-weight: bold;
     padding: 10px 20px;
@@ -3157,9 +3157,9 @@ body.tema-notte .modal-varianti .piatto-btn span {
     box-shadow: 0 1px 2px rgba(0,0,0,0.2); line-height: 1;
 }
 .badge-sg { background-color: #8D6E63; } /* Senza Glutine - Marrone */
-.badge-sl { background-color: #29B6F6; } /* Senza Lattosio - Azzurro */
-.badge-v  { background-color: #66BB6A; } /* Vegetariano - Verde */
-.badge-vg { background-color: #43A047; } /* Vegano - Verde Scuro */
+.badge-sl { background-color: #0277BD; } /* Senza Lattosio - Azzurro (UI-01: prima #29B6F6, testo bianco illeggibile) */
+.badge-v  { background-color: #2E7D32; } /* Vegetariano - Verde (UI-01: prima #66BB6A) */
+.badge-vg { background-color: #1B5E20; } /* Vegano - Verde Scuro (UI-01: prima #43A047) */
 
 /* Bottoni Filtro Pagina Clienti */
 .diet-filter-btn {
@@ -3589,8 +3589,9 @@ body.tema-notte #adminTabsContainer .admin-dropdown-content .tabBtn:hover {
     align-items: flex-start;
     line-height: 1.2;
 }
-.profile-text-info span { font-weight: bold; color: #333; font-size: 0.95em; }
-.profile-text-info small { color: #777; font-size: 0.8em; font-style: italic; }
+/* UI-01: nome e stato prendono il colore del testo del bottone del tema (prima #333/#777 anche sui bottoni colorati dei temi) */
+.profile-text-info span { font-weight: bold; color: inherit; font-size: 0.95em; }
+.profile-text-info small { color: inherit; opacity: 0.85; font-size: 0.8em; font-style: italic; }
 
 /* --- SELETTORE AVATAR NEL MODAL --- */
 .avatar-option {
@@ -3743,3 +3744,40 @@ body.tema-astronave .input-misto-contanti, body.tema-astronave .input-misto-pos,
 body.tema-astronave .input-misto-base {
     border-color: #00A6CC !important;
 }
+
+/* UI-09: telefono in verticale — colonne della cassa una sotto l'altra e barra del totale su più righe
+   (prima il pannello dei soldi e il tasto "Reset Soldi" finivano fuori dallo schermo).
+   In fondo al file perché deve vincere sulle regole "REVISIONE LAYOUT CASSA" e "RIORGANIZZAZIONE TOTALI". */
+@media (max-width: 600px) {
+    #aggiungiComandaTab > div:first-child { grid-template-columns: 1fr !important; }
+    #aggiungiComandaTab > div:first-child > div:nth-child(2) { grid-template-columns: 1fr !important; } /* cassa ottimizzata: un reparto per riga */
+    .stickyBar { flex-wrap: wrap; padding: 12px; gap: 12px; max-height: 65vh; overflow-y: auto; }
+    .stickyLeft { grid-template-columns: 1fr !important; column-gap: 0 !important; }
+    .stickyLeft > b:first-child, #rigaRestoPagato { grid-column: 1 !important; }
+    #rigaRestoPagato { flex-wrap: wrap !important; gap: 6px 20px !important; }
+    .stickyRight { max-width: 100%; align-items: flex-start; min-height: 0; }
+    #banconoteDiv img { width: 58px !important; height: 37px !important; }
+    #moneteDiv img { width: 40px !important; height: 40px !important; }
+}
+
+/* UI-01b (temi Notte e Astronave): nei bottoni dei piatti della Cassa il testo era bianco su sfondo chiaro,
+   perché la regola generale dei temi scuri "div:not(...)" vinceva su quella dei bottoni. Con l'id della griglia
+   questa regola è più forte e riporta il testo scuro. */
+body.tema-notte :is(#grid-cibi, #grid-bevande, #grid-snack, #grid-extra1, #grid-extra2, #grid-extra3) .piatto-btn div,
+body.tema-notte :is(#grid-cibi, #grid-bevande, #grid-snack, #grid-extra1, #grid-extra2, #grid-extra3) .piatto-btn span:not(.badge-diet),
+body.tema-astronave :is(#grid-cibi, #grid-bevande, #grid-snack, #grid-extra1, #grid-extra2, #grid-extra3) .piatto-btn div,
+body.tema-astronave :is(#grid-cibi, #grid-bevande, #grid-snack, #grid-extra1, #grid-extra2, #grid-extra3) .piatto-btn span:not(.badge-diet) {
+    color: #000000 !important;
+    text-shadow: none !important;
+}
+body.tema-notte :is(#grid-cibi, #grid-bevande, #grid-snack, #grid-extra1, #grid-extra2, #grid-extra3) .piatto-btn .piatto-prezzo,
+body.tema-astronave :is(#grid-cibi, #grid-bevande, #grid-snack, #grid-extra1, #grid-extra2, #grid-extra3) .piatto-btn .piatto-prezzo {
+    color: #b71c1c !important;
+}
+body.tema-notte :is(#grid-cibi, #grid-bevande, #grid-snack, #grid-extra1, #grid-extra2, #grid-extra3) .piatto-btn .piatto-ing,
+body.tema-astronave :is(#grid-cibi, #grid-bevande, #grid-snack, #grid-extra1, #grid-extra2, #grid-extra3) .piatto-btn .piatto-ing {
+    color: #333333 !important;
+}
+
+/* UI-01c: i bottoni colorati del monitor (Vista Sommario, Scarti...) tengono il testo bianco anche nel tema chiaro */
+body.tema-chiaro .btn-sommario { color: #fff !important; }
