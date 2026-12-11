@@ -5,23 +5,9 @@
 	<meta name="viewport" content="width=device-width, initial-scale=1">
 	<title>BistroBò</title>
 	<link rel="manifest" href="manifest.json">
-	<script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-app-compat.js"></script>
-	<script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-database-compat.js"></script>
-	<script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-auth-compat.js"></script>
-	<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
-	<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
-	<script src="https://cdn.jsdelivr.net/npm/exceljs/dist/exceljs.min.js"></script>
-	<script src="https://cdnjs.cloudflare.com/ajax/libs/qrious/4.0.2/qrious.min.js"></script>
 	<link rel="icon" href="favicon.ico" type="image/x-icon">
 	<!--STYLE-->
 	<link rel="stylesheet" href="main/style.css">
-	<script type="text/javascript" src="https://cdn.jsdelivr.net/npm/@emailjs/browser@3/dist/email.min.js"></script>
-	<script type="text/javascript">
-	   (function(){
-	      emailjs.init("NaeWRUYCDcaApeOXd");
-	   })();
-	</script>
-	<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
 </head>
 <body>
 	<div id="themeBackground"></div>
@@ -34,6 +20,22 @@
 		</div>
 		<div id="loaderText">ACCENDENDO I FORNELLI...</div>
 	</div>
+	<!-- BUG-127: le librerie si caricano DOPO il loader, così il panino compare subito (prima, mentre il browser
+	     scaricava le librerie, lo schermo restava bianco). L'ordine delle librerie è lo stesso di prima. -->
+	<script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-app-compat.js"></script>
+	<script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-database-compat.js"></script>
+	<script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-auth-compat.js"></script>
+	<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+	<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+	<script src="https://cdn.jsdelivr.net/npm/exceljs/dist/exceljs.min.js"></script>
+	<script src="https://cdnjs.cloudflare.com/ajax/libs/qrious/4.0.2/qrious.min.js"></script>
+	<script type="text/javascript" src="https://cdn.jsdelivr.net/npm/@emailjs/browser@3/dist/email.min.js"></script>
+	<script type="text/javascript">
+	   (function(){
+	      emailjs.init("NaeWRUYCDcaApeOXd");
+	   })();
+	</script>
+	<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
 
 	<div id="offlineLoader" class="hidden">
 		<div class="spinner"></div>
@@ -2175,6 +2177,13 @@
 			// FALLBACK DI SICUREZZA
 			// Se per qualche motivo assurdo il tema non carica in 10 secondi, apri comunque
 			setTimeout(() => {
+				// BUG-127: se Firebase non ha ancora mandato il tema (rete lenta o assente) si usa l'ultimo tema visto su questo
+				// dispositivo, altrimenti, tolto il panino, sotto restava una pagina bianca
+				if (!document.body.classList.contains("tema-caricato")) {
+					let ultimoTema = "default";
+					try { ultimoTema = localStorage.getItem("bistrobo_ultimoTema") || "default"; } catch (e) {}
+					document.body.classList.add("tema-" + ultimoTema, "tema-caricato");
+				}
 				if(loader) loader.classList.add("nascosto-davvero");
 			}, 10000);
 
