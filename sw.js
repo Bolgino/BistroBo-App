@@ -1,4 +1,4 @@
-const CACHE_NAME = 'bistrobo-cache-v4'; // BUG-52: nuove immagini dei soldi → i telefoni scaricano la lista aggiornata
+const CACHE_NAME = 'bistrobo-cache-v5'; // BUG-127: pagina e stile nuovi (loader subito visibile); v4 = BUG-52 immagini dei soldi
 const ASSETS_TO_CACHE = [
   './',
   './index.html',
