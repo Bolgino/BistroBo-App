@@ -5963,3 +5963,198 @@ body.tema-astronave .input-misto-base {
 }
 ```
 
+
+# Terzo giro — schermo bianco all'apertura (ramo `fix/loader-subito`)
+
+Stessa correzione fatta sulla LAN (LAN-34). Il foglio di stile teneva invisibile tutto il `body` finché non arrivava il tema (`body { opacity: 0 }` fino a `tema-caricato`), quindi era invisibile anche il panino di caricamento, che sta dentro il `body`. Il tema arriva da Firebase: con la rete lenta lo schermo restava bianco per qualche secondo, e se Firebase non rispondeva restava bianco del tutto (il ripiego dei 10 secondi toglieva il panino ma lasciava la pagina invisibile). In più le librerie da CDN (Firebase, Excel, PDF, grafici) si caricavano nella `<head>`, prima del panino. Le altre pagine che usano lo stesso stile (cliente, preordini, stato ordine, 404) si vedono come prima.
+
+## Indice (terzo giro)
+
+| Codice | Correzione | File |
+|---|---|---|
+| BUG-127 | Panino di caricamento visibile subito; pagina visibile anche se Firebase non risponde | `main/style.css`, `index.html`, `main/script.js`, `sw.js` |
+
+### BUG-127 — Pagina principale: il panino di caricamento compare subito (prima schermo bianco finché Firebase mandava il tema); se Firebase non risponde entro 10 s la pagina si apre con l'ultimo tema usato
+
+Dove: `main/style.css`, riga 1 (prima) → riga 1 (dopo)
+
+**Vecchio:**
+```css
+/* BODY inizialmente invisibile fino al caricamento del tema */
+body {
+    opacity: 0;
+    transition: opacity 0.3s ease-in-out; /* transizione più morbida */
+    font-family: 'Poppins', sans-serif;
+    min-height: 100vh;
+```
+**Nuovo:**
+```css
+/* BUG-127: il body è visibile da subito, così il loader (panino) compare appena si apre la pagina.
+   Fino al caricamento del tema restano nascosti solo gli altri elementi. Prima era invisibile tutto il body,
+   loader compreso: lo schermo restava bianco finché Firebase non mandava il tema. */
+body {
+    font-family: 'Poppins', sans-serif;
+    min-height: 100vh;
+```
+
+### BUG-127 — Pagina principale: il panino di caricamento compare subito (prima schermo bianco finché Firebase mandava il tema); se Firebase non risponde entro 10 s la pagina si apre con l'ultimo tema usato
+
+Dove: `main/style.css`, riga 11 (prima) → riga 11 (dopo)
+
+**Vecchio:**
+```css
+}
+
+/* Mostra il body solo dopo aver applicato il tema */
+body.tema-caricato {
+    opacity: 1;
+}
+
+```
+**Nuovo:**
+```css
+}
+
+/* Fino al caricamento del tema si vede solo il loader (BUG-127) */
+body:not(.tema-caricato) > :not(#loader) {
+    opacity: 0 !important;
+}
+
+```
+
+### BUG-127 — Pagina principale: il panino di caricamento compare subito (prima schermo bianco finché Firebase mandava il tema); se Firebase non risponde entro 10 s la pagina si apre con l'ultimo tema usato
+
+Dove: `index.html`, riga 6 (prima) → riga 6 (dopo)
+
+**Vecchio:**
+```html
+	<title>BistroBò</title>
+	<link rel="manifest" href="manifest.json">
+	<script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-app-compat.js"></script>
+	<script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-database-compat.js"></script>
+	<script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-auth-compat.js"></script>
+	<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+	<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+	<script src="https://cdn.jsdelivr.net/npm/exceljs/dist/exceljs.min.js"></script>
+	<script src="https://cdnjs.cloudflare.com/ajax/libs/qrious/4.0.2/qrious.min.js"></script>
+	<link rel="icon" href="favicon.ico" type="image/x-icon">
+	<!--STYLE-->
+	<link rel="stylesheet" href="main/style.css">
+	<script type="text/javascript" src="https://cdn.jsdelivr.net/npm/@emailjs/browser@3/dist/email.min.js"></script>
+	<script type="text/javascript">
+	   (function(){
+	      emailjs.init("NaeWRUYCDcaApeOXd");
+	   })();
+	</script>
+	<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+</head>
+<body>
+```
+**Nuovo:**
+```html
+	<title>BistroBò</title>
+	<link rel="manifest" href="manifest.json">
+	<link rel="icon" href="favicon.ico" type="image/x-icon">
+	<!--STYLE-->
+	<link rel="stylesheet" href="main/style.css">
+</head>
+<body>
+```
+
+### BUG-127 — Pagina principale: il panino di caricamento compare subito (prima schermo bianco finché Firebase mandava il tema); se Firebase non risponde entro 10 s la pagina si apre con l'ultimo tema usato
+
+Dove: `index.html`, riga 35 (prima) → riga 21 (dopo)
+
+**Vecchio:**
+```html
+	<div id="loaderText">ACCENDENDO I FORNELLI...</div>
+</div>
+
+<div id="offlineLoader" class="hidden">
+```
+**Nuovo:**
+```html
+	<div id="loaderText">ACCENDENDO I FORNELLI...</div>
+</div>
+<!-- BUG-127: le librerie si caricano DOPO il loader, così il panino compare subito (prima, mentre il browser
+     scaricava le librerie, lo schermo restava bianco). L'ordine delle librerie è lo stesso di prima. -->
+<script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-database-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-auth-compat.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/exceljs/dist/exceljs.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/qrious/4.0.2/qrious.min.js"></script>
+<script type="text/javascript" src="https://cdn.jsdelivr.net/npm/@emailjs/browser@3/dist/email.min.js"></script>
+<script type="text/javascript">
+   (function(){
+      emailjs.init("NaeWRUYCDcaApeOXd");
+   })();
+</script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+
+<div id="offlineLoader" class="hidden">
+```
+
+### BUG-127 — Pagina principale: il panino di caricamento compare subito (prima schermo bianco finché Firebase mandava il tema); se Firebase non risponde entro 10 s la pagina si apre con l'ultimo tema usato
+
+Dove: `index.html`, riga 2176 (prima) → riga 2178 (dopo)
+
+**Vecchio:**
+```html
+// Se per qualche motivo assurdo il tema non carica in 10 secondi, apri comunque
+setTimeout(() => {
+	if(loader) loader.classList.add("nascosto-davvero");
+}, 10000);
+```
+**Nuovo:**
+```html
+// Se per qualche motivo assurdo il tema non carica in 10 secondi, apri comunque
+setTimeout(() => {
+	// BUG-127: se Firebase non ha ancora mandato il tema (rete lenta o assente) si usa l'ultimo tema visto su questo
+	// dispositivo, altrimenti, tolto il panino, sotto restava una pagina bianca
+	if (!document.body.classList.contains("tema-caricato")) {
+		let ultimoTema = "default";
+		try { ultimoTema = localStorage.getItem("bistrobo_ultimoTema") || "default"; } catch (e) {}
+		document.body.classList.add("tema-" + ultimoTema, "tema-caricato");
+	}
+	if(loader) loader.classList.add("nascosto-davvero");
+}, 10000);
+```
+
+### BUG-127 — Pagina principale: il panino di caricamento compare subito (prima schermo bianco finché Firebase mandava il tema); se Firebase non risponde entro 10 s la pagina si apre con l'ultimo tema usato
+
+Dove: `main/script.js`, riga 13541 (prima) → riga 13541 (dopo)
+
+**Vecchio:**
+```js
+    document.body.classList.add("tema-" + temaPulito);
+    document.body.classList.add("tema-caricato");
+}
+
+```
+**Nuovo:**
+```js
+    document.body.classList.add("tema-" + temaPulito);
+    document.body.classList.add("tema-caricato");
+    try { localStorage.setItem("bistrobo_ultimoTema", temaPulito); } catch (e) {} // BUG-127: per aprire la pagina anche se Firebase tarda
+}
+
+```
+
+### BUG-127 — Pagina principale: il panino di caricamento compare subito (prima schermo bianco finché Firebase mandava il tema); se Firebase non risponde entro 10 s la pagina si apre con l'ultimo tema usato
+
+Dove: `sw.js`, riga 1 (prima) → riga 1 (dopo)
+
+**Vecchio:**
+```js
+const CACHE_NAME = 'bistrobo-cache-v4'; // BUG-52: nuove immagini dei soldi → i telefoni scaricano la lista aggiornata
+const ASSETS_TO_CACHE = [
+  './',
+```
+**Nuovo:**
+```js
+const CACHE_NAME = 'bistrobo-cache-v5'; // BUG-127: pagina e stile nuovi (loader subito visibile); v4 = BUG-52 immagini dei soldi
+const ASSETS_TO_CACHE = [
+  './',
+```

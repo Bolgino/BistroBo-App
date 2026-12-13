@@ -13540,6 +13540,7 @@ function aggiornaTema(tema) {
     document.body.className = document.body.className.replace(/\btema-\S+/g, '');
     document.body.classList.add("tema-" + temaPulito);
     document.body.classList.add("tema-caricato");
+    try { localStorage.setItem("bistrobo_ultimoTema", temaPulito); } catch (e) {} // BUG-127: per aprire la pagina anche se Firebase tarda
 }
 
 function getStagioneCorrente() {

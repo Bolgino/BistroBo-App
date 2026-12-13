@@ -1,7 +1,7 @@
-/* BODY inizialmente invisibile fino al caricamento del tema */
+/* BUG-127: il body è visibile da subito, così il loader (panino) compare appena si apre la pagina.
+   Fino al caricamento del tema restano nascosti solo gli altri elementi. Prima era invisibile tutto il body,
+   loader compreso: lo schermo restava bianco finché Firebase non mandava il tema. */
 body {
-    opacity: 0;
-    transition: opacity 0.3s ease-in-out; /* transizione più morbida */
     font-family: 'Poppins', sans-serif;
     min-height: 100vh;
     margin: 0;
@@ -10,9 +10,9 @@ body {
     box-sizing: border-box;
 }
 
-/* Mostra il body solo dopo aver applicato il tema */
-body.tema-caricato {
-    opacity: 1;
+/* Fino al caricamento del tema si vede solo il loader (BUG-127) */
+body:not(.tema-caricato) > :not(#loader) {
+    opacity: 0 !important;
 }
 
 /* Nasconde elementi temporaneamente */
