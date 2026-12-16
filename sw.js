@@ -1,4 +1,4 @@
-const CACHE_NAME = 'bistrobo-cache-v6'; // BUG-128: stile della barra e immagini dei soldi alleggerite; v5 = BUG-127 loader; v4 = BUG-52 immagini dei soldi
+const CACHE_NAME = 'bistrobo-cache-v7'; // BUG-129/130: stile e script della Cassa; v6 = BUG-128 barra e immagini dei soldi; v5 = BUG-127 loader; v4 = BUG-52 immagini dei soldi
 const ASSETS_TO_CACHE = [
   './',
   './index.html',
