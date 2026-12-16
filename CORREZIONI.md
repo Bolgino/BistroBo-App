@@ -6158,3 +6158,91 @@ const CACHE_NAME = 'bistrobo-cache-v5'; // BUG-127: pagina e stile nuovi (loader
 const ASSETS_TO_CACHE = [
   './',
 ```
+
+
+# Quarto giro — barra dei soldi in Cassa (ramo `fix/pannello-soldi`)
+
+Su PC il pannello dei soldi era largo al massimo 325 px: le banconote andavano a capo (4+2), le monete pure (5+1), la barra era alta circa 310 px con un grande spazio vuoto al centro. Le nuove foto dei soldi pesavano 5,4 MB in tutto (fino a 750 KB l'una per un'immagine mostrata a 70×45 px): le monete comparivano in ritardo e per qualche secondo i riquadri restavano vuoti. Ora banconote su una riga, monete su una riga con "Reset Soldi" accanto (barra alta circa 160 px); da 1180 px in su il pannello sta a destra dei totali, sotto va sotto; il suggerimento del resto va a capo dentro i totali senza spostare il pannello. Le immagini sono le stesse foto, ritagliate ai bordi e ridotte al doppio della dimensione mostrata (banconote 90 px di altezza, monete 100×100): 318 KB in tutto. Il telefono (fino a 600 px) resta come con UI-09.
+
+## Indice (quarto giro)
+
+| Codice | Correzione | File |
+|---|---|---|
+| BUG-128 | Barra della Cassa compatta; immagini dei soldi alleggerite (stesse foto) | `main/style.css`, `sw.js`, `img/*.png` |
+
+### BUG-128 — Barra in fondo alla Cassa: banconote e monete su una riga ciascuna, niente spazi vuoti; immagini dei soldi alleggerite
+
+Dove: `main/style.css`, riga 3783 (prima) → riga 3783 (dopo)
+
+**Vecchio:**
+```css
+body.tema-chiaro .btn-sommario { color: #fff !important; }
+
+```
+**Nuovo:**
+```css
+body.tema-chiaro .btn-sommario { color: #fff !important; }
+
+/* BUG-128: barra in fondo alla Cassa più ordinata su PC e tablet (il telefono resta con le regole di UI-09).
+   Prima il pannello dei soldi era largo al massimo 325 px: banconote e monete andavano a capo (4+2 e 5+1),
+   la barra era alta il doppio e restava un grande spazio vuoto. Ora banconote su una riga e monete su una
+   riga con "Reset Soldi" accanto. Da 1180 px in su il pannello sta a destra dei totali; sotto, va sotto.
+   Il suggerimento del resto va a capo dentro i totali invece di allargarli e spostare il pannello. */
+@media (min-width: 601px) {
+    .stickyBar {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        align-items: center;
+        gap: 12px 20px;
+    }
+    .stickyLeft { justify-self: start; max-width: 100%; }
+    #rigaRestoPagato { flex-wrap: wrap; row-gap: 6px !important; }
+    #suggerimentoResto { max-width: 100% !important; flex-wrap: wrap; overflow: visible !important; white-space: normal !important; }
+    .stickyRight {
+        display: grid;
+        grid-template-columns: auto auto;
+        grid-template-areas: "banconote banconote" "monete reset";
+        justify-self: end;
+        justify-content: end;
+        align-items: center;
+        gap: 8px 12px;
+        max-width: 100%;
+        width: auto;
+        min-height: 0;
+    }
+    #banconoteDiv { grid-area: banconote; flex-wrap: nowrap !important; justify-content: flex-end; }
+    #moneteDiv { grid-area: monete; flex-wrap: nowrap !important; justify-content: flex-end; }
+    #resetSoldiBtn { grid-area: reset; white-space: nowrap; }
+}
+@media (min-width: 1180px) {
+    .stickyBar { grid-template-columns: minmax(0, 1fr) auto; }
+}
+/* immagini dei soldi: proporzioni giuste dentro il riquadro (le foto hanno formati diversi) */
+#banconoteDiv img, #moneteDiv img { object-fit: contain; }
+
+```
+
+### BUG-128 — Barra in fondo alla Cassa: banconote e monete su una riga ciascuna, niente spazi vuoti; immagini dei soldi alleggerite
+
+Dove: `sw.js`, riga 1 (prima) → riga 1 (dopo)
+
+**Vecchio:**
+```js
+const CACHE_NAME = 'bistrobo-cache-v5'; // BUG-127: pagina e stile nuovi (loader subito visibile); v4 = BUG-52 immagini dei soldi
+const ASSETS_TO_CACHE = [
+  './',
+```
+**Nuovo:**
+```js
+const CACHE_NAME = 'bistrobo-cache-v6'; // BUG-128: stile della barra e immagini dei soldi alleggerite; v5 = BUG-127 loader; v4 = BUG-52 immagini dei soldi
+const ASSETS_TO_CACHE = [
+  './',
+```
+
+### BUG-128 — Barra in fondo alla Cassa: banconote e monete su una riga ciascuna, niente spazi vuoti; immagini dei soldi alleggerite
+
+Dove: `img/` (12 immagini, stessi nomi)
+
+**Vecchio:** foto caricate il 16/12/2026, da 627×372 a 2000×1000 px, 176–757 KB l'una (5.430 KB in tutto).
+
+**Nuovo:** stesse foto, bordi trasparenti tolti; banconote alte 90 px (161–180 px di larghezza), monete 100×100 px; 22–34 KB l'una (318 KB in tutto).
