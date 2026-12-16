@@ -3781,3 +3781,40 @@ body.tema-astronave :is(#grid-cibi, #grid-bevande, #grid-snack, #grid-extra1, #g
 
 /* UI-01c: i bottoni colorati del monitor (Vista Sommario, Scarti...) tengono il testo bianco anche nel tema chiaro */
 body.tema-chiaro .btn-sommario { color: #fff !important; }
+
+/* BUG-128: barra in fondo alla Cassa più ordinata su PC e tablet (il telefono resta con le regole di UI-09).
+   Prima il pannello dei soldi era largo al massimo 325 px: banconote e monete andavano a capo (4+2 e 5+1),
+   la barra era alta il doppio e restava un grande spazio vuoto. Ora banconote su una riga e monete su una
+   riga con "Reset Soldi" accanto. Da 1180 px in su il pannello sta a destra dei totali; sotto, va sotto.
+   Il suggerimento del resto va a capo dentro i totali invece di allargarli e spostare il pannello. */
+@media (min-width: 601px) {
+    .stickyBar {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        align-items: center;
+        gap: 12px 20px;
+    }
+    .stickyLeft { justify-self: start; max-width: 100%; }
+    #rigaRestoPagato { flex-wrap: wrap; row-gap: 6px !important; }
+    #suggerimentoResto { max-width: 100% !important; flex-wrap: wrap; overflow: visible !important; white-space: normal !important; }
+    .stickyRight {
+        display: grid;
+        grid-template-columns: auto auto;
+        grid-template-areas: "banconote banconote" "monete reset";
+        justify-self: end;
+        justify-content: end;
+        align-items: center;
+        gap: 8px 12px;
+        max-width: 100%;
+        width: auto;
+        min-height: 0;
+    }
+    #banconoteDiv { grid-area: banconote; flex-wrap: nowrap !important; justify-content: flex-end; }
+    #moneteDiv { grid-area: monete; flex-wrap: nowrap !important; justify-content: flex-end; }
+    #resetSoldiBtn { grid-area: reset; white-space: nowrap; }
+}
+@media (min-width: 1180px) {
+    .stickyBar { grid-template-columns: minmax(0, 1fr) auto; }
+}
+/* immagini dei soldi: proporzioni giuste dentro il riquadro (le foto hanno formati diversi) */
+#banconoteDiv img, #moneteDiv img { object-fit: contain; }
