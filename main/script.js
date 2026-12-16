@@ -3993,6 +3993,7 @@ async function caricaMenuCassa() {
                  divParent.style.height = "auto"; 
                  divParent.style.maxHeight = "calc(100vh - 120px)"; 
                  divParent.style.overflow = "auto"; // BUG-112 (UI-06): con tanti piatti i bottoni in fondo venivano tagliati
+                 if (typeof window.adattaCassaOttimizzata === "function") window.adattaCassaOttimizzata(); // BUG-130
                  
                  const scontiCont = document.getElementById("scontiGlobaliCassaContainer");
                  if (scontiCont) {
@@ -15660,3 +15661,65 @@ function salvaContiSeparati() {
 
     chiudiPopupContiSeparati();
 }
+
+// ================= BUG-130: CASSA OTTIMIZZATA ADATTATA ALL'ALTEZZA DELLO SCHERMO =================
+// Prima il menu poteva essere alto quasi quanto la finestra (calc(100vh - 120px)) e lo scontrino era fisso a 160 px:
+// con tanti piatti la barra del totale e "Invia Comanda" finivano sotto lo schermo e bisognava scorrere.
+// Ora menu e scontrino prendono l'altezza che resta tra la parte in alto e la barra del totale (minimo: scontrino
+// 110 px, menu 200 px; su schermi molto bassi la pagina scorre come prima). Solo con "Cassa ottimizzata" e da 601 px in su.
+(function () {
+    const MIN_SCONTRINO = 110, MAX_SCONTRINO = 420, MIN_MENU = 200;
+    let inAttesa = null;
+    function ricorda(el, prop) {
+        const chiave = "orig_" + prop.replace(/-/g, "_");
+        if (!(chiave in el.dataset)) el.dataset[chiave] = el.style.getPropertyValue(prop) || "";
+    }
+    function ripristina(el, prop) {
+        const chiave = "orig_" + prop.replace(/-/g, "_");
+        if (!(chiave in el.dataset)) return;
+        const v = el.dataset[chiave];
+        if (v) el.style.setProperty(prop, v); else el.style.removeProperty(prop);
+        delete el.dataset[chiave];
+    }
+    function adatta() {
+        inAttesa = null;
+        const tab = document.getElementById("aggiungiComandaTab");
+        const griglia = tab && tab.firstElementChild;
+        const colSx = griglia && griglia.children[0], colDx = griglia && griglia.children[1];
+        const scontrino = document.getElementById("comandaCorrente");
+        const barra = document.getElementById("totaleDiv");
+        if (!tab || !colSx || !colDx || !scontrino || !barra) return;
+        const attiva = tab.classList.contains("cassa-ottimizzata") && tab.offsetParent !== null && window.innerWidth > 600;
+        if (!attiva) { ripristina(scontrino, "height"); ripristina(colDx, "max-height"); return; }
+        ricorda(scontrino, "height"); ricorda(colDx, "max-height");
+        const alto = griglia.getBoundingClientRect().top + window.scrollY;
+        const stileBarra = getComputedStyle(barra);
+        const sotto = barra.offsetHeight + (parseFloat(stileBarra.marginTop) || 0) + (parseFloat(stileBarra.marginBottom) || 0) + 12;
+        const disponibile = Math.floor(window.innerHeight - alto - sotto);
+        const fissiSx = colSx.offsetHeight - scontrino.offsetHeight;
+        const hScontrino = Math.max(MIN_SCONTRINO, Math.min(MAX_SCONTRINO, disponibile - fissiSx));
+        const hMenu = Math.max(MIN_MENU, disponibile);
+        imposta(scontrino, "height", hScontrino); imposta(colDx, "max-height", hMenu);
+        // seconda passata: se la pagina scorre ancora (margini e spazi sotto la barra) si toglie l'eccesso
+        const eccesso = document.documentElement.scrollHeight - window.innerHeight;
+        if (eccesso > 0) {
+            imposta(scontrino, "height", Math.max(MIN_SCONTRINO, hScontrino - eccesso));
+            imposta(colDx, "max-height", Math.max(MIN_MENU, hMenu - eccesso));
+        }
+    }
+    function imposta(el, prop, px) {
+        if (el.style.getPropertyValue(prop) !== px + "px") el.style.setProperty(prop, px + "px", "important");
+    }
+    function programma() { if (!inAttesa) inAttesa = requestAnimationFrame(adatta); }
+    window.adattaCassaOttimizzata = programma;
+    window.addEventListener("resize", programma);
+    function avvia() {
+        const tab = document.getElementById("aggiungiComandaTab");
+        if (!tab) return;
+        new MutationObserver(programma).observe(tab, { attributes: true, attributeFilter: ["class"] }); // ottimizzata on/off, tab mostrata
+        const barra = document.getElementById("totaleDiv");
+        if (barra && window.ResizeObserver) new ResizeObserver(programma).observe(barra); // es. gestione soldi accesa/spenta
+        programma();
+    }
+    if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", avvia); else avvia();
+})();
