@@ -6246,3 +6246,254 @@ Dove: `img/` (12 immagini, stessi nomi)
 **Vecchio:** foto caricate il 16/12/2026, da 627×372 a 2000×1000 px, 176–757 KB l'una (5.430 KB in tutto).
 
 **Nuovo:** stesse foto, bordi trasparenti tolti; banconote alte 90 px (161–180 px di larghezza), monete 100×100 px; 22–34 KB l'una (318 KB in tutto).
+
+
+# Quinto giro — barra della Cassa ferma e Cassa ottimizzata dentro lo schermo (ramo `fix/barra-ferma`)
+
+**BUG-129.** Dando i soldi, il suggerimento del resto (le banconote e monete da restituire) si metteva dopo "Resto": Pagato e Resto andavano su due righe, la barra si allungava e tutto si spostava a ogni moneta. Ora Totale, Pagato e Resto stanno sempre sulla stessa riga, con gli importi a larghezza fissa; sotto c'è una riga fissa per il suggerimento (se è lungo scorre di lato); "Annulla" compare a destra di "Invia Comanda" senza spostare niente.
+
+**BUG-130.** Con "Cassa ottimizzata" il menu poteva essere alto quasi quanto la finestra e lo scontrino era fisso a 160 px: con tanti piatti la barra del totale e "Invia Comanda" finivano sotto lo schermo. Ora menu e scontrino prendono l'altezza che resta (funzione `adattaCassaOttimizzata`), la colonna della comanda è un po' più compatta e, dove c'è posto (da 970 px), "Invia Comanda" sta sulla riga del metodo di pagamento. Su schermi 1920×1080 e 1536×864 tutto sta nello schermo; su 1366×768 restano circa 90 px da scorrere (la colonna della comanda non scende sotto circa 400 px).
+
+## Indice (quinto giro)
+
+| Codice | Correzione | File |
+|---|---|---|
+| BUG-129 | La barra della Cassa non cambia forma mentre si danno i soldi | `main/style.css` |
+| BUG-130 | Cassa ottimizzata adattata all'altezza dello schermo | `main/style.css`, `main/script.js` |
+
+### BUG-129 / BUG-130 — Barra della Cassa ferma mentre si danno i soldi; Cassa ottimizzata dentro lo schermo
+
+Dove: `main/style.css`, riga 3786 (prima) → riga 3786 (dopo)
+
+**Vecchio:**
+```css
+   Prima il pannello dei soldi era largo al massimo 325 px: banconote e monete andavano a capo (4+2 e 5+1),
+   la barra era alta il doppio e restava un grande spazio vuoto. Ora banconote su una riga e monete su una
+   riga con "Reset Soldi" accanto. Da 1180 px in su il pannello sta a destra dei totali; sotto, va sotto.
+   Il suggerimento del resto va a capo dentro i totali invece di allargarli e spostare il pannello. */
+@media (min-width: 601px) {
+    .stickyBar {
+```
+**Nuovo:**
+```css
+   Prima il pannello dei soldi era largo al massimo 325 px: banconote e monete andavano a capo (4+2 e 5+1),
+   la barra era alta il doppio e restava un grande spazio vuoto. Ora banconote su una riga e monete su una
+   riga con "Reset Soldi" accanto. Da 1280 px in su il pannello sta a destra dei totali; sotto, va sotto. */
+@media (min-width: 601px) {
+    .stickyBar {
+```
+
+### BUG-129 / BUG-130 — Barra della Cassa ferma mentre si danno i soldi; Cassa ottimizzata dentro lo schermo
+
+Dove: `main/style.css`, riga 3795 (prima) → riga 3794 (dopo)
+
+**Vecchio:**
+```css
+    gap: 12px 20px;
+}
+.stickyLeft { justify-self: start; max-width: 100%; }
+#rigaRestoPagato { flex-wrap: wrap; row-gap: 6px !important; }
+#suggerimentoResto { max-width: 100% !important; flex-wrap: wrap; overflow: visible !important; white-space: normal !important; }
+.stickyRight {
+    display: grid;
+```
+**Nuovo:**
+```css
+    gap: 12px 20px;
+}
+.stickyRight {
+    display: grid;
+```
+
+### BUG-129 / BUG-130 — Barra della Cassa ferma mentre si danno i soldi; Cassa ottimizzata dentro lo schermo
+
+Dove: `main/style.css`, riga 3813 (prima) → riga 3809 (dopo)
+
+**Vecchio:**
+```css
+    #moneteDiv { grid-area: monete; flex-wrap: nowrap !important; justify-content: flex-end; }
+    #resetSoldiBtn { grid-area: reset; white-space: nowrap; }
+}
+@media (min-width: 1180px) {
+    .stickyBar { grid-template-columns: minmax(0, 1fr) auto; }
+}
+/* immagini dei soldi: proporzioni giuste dentro il riquadro (le foto hanno formati diversi) */
+#banconoteDiv img, #moneteDiv img { object-fit: contain; }
+
+```
+**Nuovo:**
+```css
+    #moneteDiv { grid-area: monete; flex-wrap: nowrap !important; justify-content: flex-end; }
+    #resetSoldiBtn { grid-area: reset; white-space: nowrap; }
+
+    /* BUG-129: mentre si danno i soldi la barra non cambia più forma.
+       Prima il suggerimento del resto si metteva dopo "Resto": Pagato e Resto andavano su due righe, la barra
+       si allungava e tutto si spostava a ogni moneta.
+       Ora: Totale, Pagato e Resto sempre sulla stessa riga, con gli importi a larghezza fissa (fino a 9999.99);
+       sotto, una riga fissa per il suggerimento (se è lungo scorre di lato, non allarga niente). */
+    .stickyLeft {
+        justify-self: stretch;
+        grid-template-columns: auto auto minmax(0, 1fr) !important;
+        column-gap: 28px !important;
+        row-gap: 10px !important;
+        align-items: start !important;
+    }
+    .stickyLeft > b:first-child { grid-column: 1 !important; grid-row: 1; white-space: nowrap; }
+    #rigaRestoPagato {
+        grid-column: 2 / -1 !important;
+        grid-row: 1;
+        position: relative;
+        flex-wrap: nowrap;
+        gap: 28px !important;
+        white-space: nowrap;
+        margin-bottom: 50px !important; /* posto fisso per il suggerimento del resto */
+    }
+    #rigaRestoPagato > b { white-space: nowrap; }
+    #totale, #totalePagato, #restoDovuto { display: inline-block; min-width: 7ch; font-variant-numeric: tabular-nums; }
+    .stickyLeft #rigaRestoPagato #suggerimentoResto {
+        position: absolute !important;
+        top: calc(100% + 6px) !important;
+        left: 0 !important;
+        right: 0 !important;
+        height: 42px;
+        max-width: none !important;
+        margin: 0 !important;
+        transform: none !important;
+        display: flex !important;
+        align-items: center;
+        flex-wrap: nowrap !important;
+        overflow-x: auto !important;
+        overflow-y: hidden !important;
+        white-space: nowrap !important;
+    }
+    /* metodo di pagamento su una riga; "Invia Comanda" (e "Annulla" alla sua destra) sulla riga sotto, come prima */
+    .stickyLeft > div:nth-of-type(1) { grid-column: 1 / -1 !important; grid-row: 2; align-self: center; margin: 0 !important; }
+    .stickyLeft > div:nth-of-type(2) { grid-column: 1 / -1 !important; grid-row: 3; flex-wrap: nowrap !important; }
+}
+@media (min-width: 1280px) {
+    .stickyBar { grid-template-columns: minmax(0, 1fr) auto; }
+}
+/* BUG-130: dove c'è posto "Invia Comanda" sta sulla stessa riga del metodo di pagamento: la barra è più bassa e
+   la Cassa ottimizzata entra nello schermo. "Annulla" compare a destra di "Invia Comanda": niente si sposta.
+   - da 1480 px (soldi a destra) e da 970 a 1279 px (soldi sotto): riga intera con la scritta "Metodo pagamento:";
+   - da 1280 a 1479 px (soldi a destra, meno posto): stessa riga senza la scritta (resta la tendina Contanti/POS). */
+@media (min-width: 970px) {
+    .stickyLeft > div:nth-of-type(1) { grid-column: 1 / 3 !important; }
+    .stickyLeft > div:nth-of-type(2) { grid-column: 3 !important; grid-row: 2; justify-self: start; align-self: center; }
+    .stickyLeft > div:nth-of-type(2) #inviaComandaBtn, .stickyLeft > div:nth-of-type(2) #annullaUltimaVenditaBtn { margin-top: 0 !important; }
+}
+@media (min-width: 1280px) and (max-width: 1479px) {
+    .stickyLeft > div:nth-of-type(1) > label[for="metodoPagamento"] { display: none; }
+    .stickyLeft { column-gap: 18px !important; }
+}
+/* immagini dei soldi: proporzioni giuste dentro il riquadro (le foto hanno formati diversi) */
+#banconoteDiv img, #moneteDiv img { object-fit: contain; }
+
+/* BUG-130: Cassa ottimizzata un po' più compatta (meno spazi vuoti nella colonna della comanda), così con
+   l'adattamento all'altezza dello schermo (adattaCassaOttimizzata in script.js) resta più posto allo scontrino. */
+@media (min-width: 601px) {
+    #aggiungiComandaTab.cassa-ottimizzata > div:first-child > div:first-child { padding: 12px 15px !important; }
+    #aggiungiComandaTab.cassa-ottimizzata > div:first-child > div:first-child > h3 { margin-bottom: 8px !important; padding-bottom: 6px !important; font-size: 1.1em; }
+    #aggiungiComandaTab.cassa-ottimizzata #letteraComanda + br + br { display: none; }
+    #aggiungiComandaTab.cassa-ottimizzata #asportoContainer { margin: 6px 0 !important; }
+    #aggiungiComandaTab.cassa-ottimizzata #comandaCorrente { margin-top: 6px !important; }
+}
+
+```
+
+### BUG-129 / BUG-130 — Barra della Cassa ferma mentre si danno i soldi; Cassa ottimizzata dentro lo schermo
+
+Dove: `main/script.js`, riga 3994 (prima) → riga 3994 (dopo)
+
+**Vecchio:**
+```js
+divParent.style.maxHeight = "calc(100vh - 120px)"; 
+divParent.style.overflow = "auto"; // BUG-112 (UI-06): con tanti piatti i bottoni in fondo venivano tagliati
+
+const scontiCont = document.getElementById("scontiGlobaliCassaContainer");
+```
+**Nuovo:**
+```js
+divParent.style.maxHeight = "calc(100vh - 120px)"; 
+divParent.style.overflow = "auto"; // BUG-112 (UI-06): con tanti piatti i bottoni in fondo venivano tagliati
+if (typeof window.adattaCassaOttimizzata === "function") window.adattaCassaOttimizzata(); // BUG-130
+
+const scontiCont = document.getElementById("scontiGlobaliCassaContainer");
+```
+
+### BUG-129 / BUG-130 — Barra della Cassa ferma mentre si danno i soldi; Cassa ottimizzata dentro lo schermo
+
+Dove: `main/script.js`, riga 15662 (prima) → riga 15663 (dopo)
+
+**Vecchio:**
+```js
+}
+
+```
+**Nuovo:**
+```js
+}
+
+// ================= BUG-130: CASSA OTTIMIZZATA ADATTATA ALL'ALTEZZA DELLO SCHERMO =================
+// Prima il menu poteva essere alto quasi quanto la finestra (calc(100vh - 120px)) e lo scontrino era fisso a 160 px:
+// con tanti piatti la barra del totale e "Invia Comanda" finivano sotto lo schermo e bisognava scorrere.
+// Ora menu e scontrino prendono l'altezza che resta tra la parte in alto e la barra del totale (minimo: scontrino
+// 110 px, menu 200 px; su schermi molto bassi la pagina scorre come prima). Solo con "Cassa ottimizzata" e da 601 px in su.
+(function () {
+    const MIN_SCONTRINO = 110, MAX_SCONTRINO = 420, MIN_MENU = 200;
+    let inAttesa = null;
+    function ricorda(el, prop) {
+        const chiave = "orig_" + prop.replace(/-/g, "_");
+        if (!(chiave in el.dataset)) el.dataset[chiave] = el.style.getPropertyValue(prop) || "";
+    }
+    function ripristina(el, prop) {
+        const chiave = "orig_" + prop.replace(/-/g, "_");
+        if (!(chiave in el.dataset)) return;
+        const v = el.dataset[chiave];
+        if (v) el.style.setProperty(prop, v); else el.style.removeProperty(prop);
+        delete el.dataset[chiave];
+    }
+    function adatta() {
+        inAttesa = null;
+        const tab = document.getElementById("aggiungiComandaTab");
+        const griglia = tab && tab.firstElementChild;
+        const colSx = griglia && griglia.children[0], colDx = griglia && griglia.children[1];
+        const scontrino = document.getElementById("comandaCorrente");
+        const barra = document.getElementById("totaleDiv");
+        if (!tab || !colSx || !colDx || !scontrino || !barra) return;
+        const attiva = tab.classList.contains("cassa-ottimizzata") && tab.offsetParent !== null && window.innerWidth > 600;
+        if (!attiva) { ripristina(scontrino, "height"); ripristina(colDx, "max-height"); return; }
+        ricorda(scontrino, "height"); ricorda(colDx, "max-height");
+        const alto = griglia.getBoundingClientRect().top + window.scrollY;
+        const stileBarra = getComputedStyle(barra);
+        const sotto = barra.offsetHeight + (parseFloat(stileBarra.marginTop) || 0) + (parseFloat(stileBarra.marginBottom) || 0) + 12;
+        const disponibile = Math.floor(window.innerHeight - alto - sotto);
+        const fissiSx = colSx.offsetHeight - scontrino.offsetHeight;
+        const hScontrino = Math.max(MIN_SCONTRINO, Math.min(MAX_SCONTRINO, disponibile - fissiSx));
+        const hMenu = Math.max(MIN_MENU, disponibile);
+        imposta(scontrino, "height", hScontrino); imposta(colDx, "max-height", hMenu);
+        // seconda passata: se la pagina scorre ancora (margini e spazi sotto la barra) si toglie l'eccesso
+        const eccesso = document.documentElement.scrollHeight - window.innerHeight;
+        if (eccesso > 0) {
+            imposta(scontrino, "height", Math.max(MIN_SCONTRINO, hScontrino - eccesso));
+            imposta(colDx, "max-height", Math.max(MIN_MENU, hMenu - eccesso));
+        }
+    }
+    function imposta(el, prop, px) {
+        if (el.style.getPropertyValue(prop) !== px + "px") el.style.setProperty(prop, px + "px", "important");
+    }
+    function programma() { if (!inAttesa) inAttesa = requestAnimationFrame(adatta); }
+    window.adattaCassaOttimizzata = programma;
+    window.addEventListener("resize", programma);
+    function avvia() {
+        const tab = document.getElementById("aggiungiComandaTab");
+        if (!tab) return;
+        new MutationObserver(programma).observe(tab, { attributes: true, attributeFilter: ["class"] }); // ottimizzata on/off, tab mostrata
+        const barra = document.getElementById("totaleDiv");
+        if (barra && window.ResizeObserver) new ResizeObserver(programma).observe(barra); // es. gestione soldi accesa/spenta
+        programma();
+    }
+    if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", avvia); else avvia();
+})();
+
+```
